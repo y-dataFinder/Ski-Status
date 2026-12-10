@@ -737,27 +737,33 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     const UA_IOS26 = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1';
     const UA_IOS17 = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
     const UA_IOS_NOVERSION = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Safari/604.1';
-    // What the drawn phone on the iPhone install card is showing right now.
-    const demo = (pg) => pg.evaluate(() => {
-        const d = document.querySelector('.ob-demo');
-        if (!d) return null;
-        const sim = d.querySelector('.sim').getBoundingClientRect();
-        const vis = (sel) => { const e = d.querySelector(sel); if (!e) return null; const r = e.getBoundingClientRect(); return r.top < sim.bottom - 4 && r.bottom > sim.top && Number(getComputedStyle(e).opacity) > 0.5; };
-        const a2 = d.querySelector('.sim-row.a2hs').getBoundingClientRect(), list = d.querySelector('.sim-list').getBoundingClientRect(), f = d.querySelector('.sim-finger').getBoundingClientRect();
-        const a = document.querySelector('#ob-arrow svg').getBoundingClientRect();
-        const over = (sel) => { const e = d.querySelector(sel); if (!e) return null; const r = e.getBoundingClientRect(), x = (f.left + f.right) / 2, y = (f.top + f.bottom) / 2; return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
-        return { variant: d.dataset.variant, state: d.dataset.state, caption: d.querySelector('.ob-caption').textContent.trim(), captionIcon: !!d.querySelector('.ob-caption .sim-more'),
-            dots: d.querySelectorAll('.ob-dots i').length, dotOn: [...d.querySelectorAll('.ob-dots i')].findIndex((x) => x.classList.contains('on')),
-            pop: vis('.sim-pop'), sheet: vis('.sim-sheet'), add: vis('.sim-add'), switchRow: d.querySelector('.sim-switch-row') ? d.querySelector('.sim-switch-row').textContent : null,
-            moreBtn: !!d.querySelector('.sim-btn .sim-more'), barTop: d.querySelector('.sim-bar').getBoundingClientRect().top - sim.top < 30, tools: !!d.querySelector('.sim-tools'),
-            a2hsInView: a2.top >= list.top - 1 && a2.bottom <= list.bottom + 1, a2hsLit: getComputedStyle(d.querySelector('.sim-row.a2hs')).backgroundColor === 'rgb(255, 255, 255)',
-            fingerOn: { btn: over('.sim-btn'), share: over('.sim-pop .sim-row.on'), a2hs: over('.sim-row.a2hs'), add: over('.sim-add-btn') },
-            next: !!d.querySelector('.ob-next'), tapAnim: getComputedStyle(d.querySelector('.sim-finger'), '::after').animationName, slide: getComputedStyle(d.querySelector('.sim-sheet')).transitionDuration,
-            arrow: { cls: document.getElementById('ob-arrow').className, right: innerWidth - a.right, left: a.left, top: a.top, bottom: innerHeight - a.bottom, mid: Math.abs((a.left + a.right) / 2 - innerWidth / 2) } };
+    // The iPhone HOW card: the row of big icons, its notes, and the arrow.
+    const how = (pg) => pg.evaluate(() => {
+        const w = document.querySelector('.ob-how-wrap');
+        if (!w) return null;
+        const steps = [...w.querySelectorAll('.ob-how-step')], a = document.querySelector('#ob-arrow svg').getBoundingClientRect();
+        const notes = [...w.querySelectorAll('.ob-how-note')];
+        return { labels: steps.map((x) => x.querySelector('.ob-how-label').textContent.trim()).join('|'),
+            iconSize: Math.min(...steps.map((x) => x.querySelector('.ob-how-icon').getBoundingClientRect().width)), labelSize: parseFloat(getComputedStyle(steps[0].querySelector('.ob-how-label')).fontSize),
+            oneRow: new Set(steps.map((x) => Math.round(x.getBoundingClientRect().top))).size === 1, chevrons: w.querySelectorAll('.ob-how-next').length,
+            notes: notes.map((n) => n.textContent).join('|'), noteSizes: notes.map((n) => parseFloat(getComputedStyle(n).fontSize)).join(),
+            lowest: Math.max(...[...steps, ...notes].map((e) => e.getBoundingClientRect().bottom)), half: innerHeight / 2,
+            alreadyTop: document.getElementById('ob-note').getBoundingClientRect().top,
+            arrow: { cls: document.getElementById('ob-arrow').className, right: innerWidth - a.right, top: a.top, bottom: innerHeight - a.bottom, mid: Math.abs((a.left + a.right) / 2 - innerWidth / 2),
+                dur: getComputedStyle(document.querySelector('#ob-arrow svg')).animationDuration },
+            moving: document.getAnimations().filter((x) => x.animationName !== 'ob-bounce' && x.playState === 'running').length,
+            phoneMock: document.querySelectorAll('.sim, .ob-demo, .ob-loop, .ob-caption, .ob-next').length };
     });
-    const atState = async (pg, state, settle = 600) => { await pg.waitForFunction((st) => document.querySelector('.ob-demo').dataset.state === st, state, { timeout: 15000 }); await pg.waitForTimeout(settle); return demo(pg); };
-    // every state the loop passes through over `ms`, with its caption
-    const watchLoop = async (pg, ms) => { const out = []; for (let t = 0; t < ms; t += 100) { const d = await pg.evaluate(() => { const x = document.querySelector('.ob-demo'); return `${x.dataset.state}:${x.querySelector('.ob-caption').textContent.trim()}`; }); if (out[out.length - 1] !== d) out.push(d); await pg.waitForTimeout(100); } return out.join(' > '); };
+    // The WHY card: sample board and pitch.
+    const why = (pg) => pg.evaluate(() => {
+        const w = document.querySelector('.ob-why');
+        if (!w) return null;
+        const rows = [...w.querySelectorAll('.ob-sample-row')];
+        return { rows: rows.map((r) => `${r.querySelector('.status-indicator').className.replace('status-indicator ', '')} ${r.querySelector('.ob-sample-name').textContent} ${r.querySelector('.flap').getAttribute('aria-label')}`).join('|'),
+            names: rows.map((r) => r.querySelector('.ob-sample-name').textContent), tag: w.querySelector('.ob-sample-tag').textContent, dashed: getComputedStyle(w.querySelector('.ob-sample')).borderTopStyle,
+            pitch: w.querySelector('.ob-pitch').textContent, flip: rows.every((r) => r.querySelector('.flap').classList.contains('flip')),
+            flipAnim: getComputedStyle(w.querySelector('.flap-char')).animationName, flipCount: getComputedStyle(w.querySelector('.flap-char')).animationIterationCount };
+    });
     const UA_ANDROID = 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
     const SMALL = { viewport: { width: 375, height: 667 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true };   // small iPhone
     const PHONE2X = { ...PHONE, deviceScaleFactor: 2 };
@@ -789,8 +795,10 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     });
     const obTargets = (pg) => pg.evaluate(() => [...document.querySelectorAll('#onboard button, #onboard input')].filter((el) => {
         const r = el.getBoundingClientRect(); return r.width > 0 && getComputedStyle(el).visibility === 'visible' && (r.width < 44 || r.height < 44); }).map((el) => el.id || el.className));
-    const newPage = async (options, init) => {
+    // seenWhy: start past the WHY screen (most checks below are about the screens after it)
+    const newPage = async (options, init, seenWhy = true) => {
         const c = await browser.newContext(options);
+        if (seenWhy) await c.addInitScript(() => { try { if (!localStorage.getItem('skistatus.onboard')) localStorage.setItem('skistatus.onboard', JSON.stringify({ why: true })); } catch (e) { /* opaque origin */ } });
         if (init) await c.addInitScript(init);
         const pg = await c.newPage();
         const errs = [];
@@ -813,17 +821,16 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         let k = await card(pg);
         check('iPhone Safari first visit: install flow takes over the whole screen before the board', k.open && k.covers && k.step === 'ios-install');
         check('no "N OF M" step counter anywhere on the card', !k.counter);
-        let d = await demo(pg);
-        check('Safari 18 UA gets the older-Safari drawing: Share in the middle of the bottom toolbar, no three dots, no web-app switch', k.title === 'ADD TO HOME SCREEN' && d.variant === 'ios18'
-            && d.tools && !d.moreBtn && !d.barTop && d.switchRow === null && d.dots === 4, JSON.stringify(d));
-        check('it starts on "Tap Share" with the finger on the Share button', d.state === 'share' && d.caption === 'Tap Share' && d.fingerOn.btn && d.tapAnim === 'sim-tap' && d.dotOn === 0);
-        check('the real arrow bounces at the bottom centre, where Share sits in older Safari', d.arrow.cls === 'ob-arrow bottom' && k.arrowAnim === 'ob-bounce' && d.arrow.mid < 30 && d.arrow.bottom < 60, JSON.stringify(d.arrow));
-        const seq18 = await watchLoop(pg, 8600);
-        check('the drawing loops through the steps with one caption each, in step', seq18.includes('share:Tap Share > scroll:Scroll down > a2hs:Add to Home Screen > add:Tap Add > share:Tap Share'), seq18);
-        check('no leftover text instructions above the drawing (the drawing and the arrow say it)', !k.sub);
+        let d = await how(pg);
+        check('older Safari (Version/18): TWO big icons in one row, "Tap Share" then "Add to Home Screen"; no three dots, no notes', k.title === 'ADD TO HOME SCREEN' && d.labels === 'Tap Share|Add to Home Screen'
+            && d.oneRow && d.iconSize >= 70 && d.labelSize <= 18 && d.chevrons === 1 && d.notes === '', JSON.stringify(d));
+        check('no phone mock, no loop, nothing moving but the arrow', d.phoneMock === 0 && d.moving === 0, JSON.stringify(d));
+        check('the real arrow bounces slowly at the bottom centre, where Share sits in older Safari', d.arrow.cls === 'ob-arrow bottom' && k.arrowAnim === 'ob-bounce' && d.arrow.dur === '1.8s' && d.arrow.mid < 30 && d.arrow.bottom < 60, JSON.stringify(d.arrow));
+        check('the steps sit in the top half of the screen (the share sheet covers the bottom half)', d.lowest <= d.half, `${d.lowest} vs ${d.half}`);
+        check('no text instructions besides the icon labels', !k.sub);
         check('"Already installed? Open SKISTATUS from your home screen." on the card', k.note.includes('Already installed? Open SKISTATUS from your home screen.'));
         check('one "I DID IT" button; sign-in is not offered in the browser tab', k.primary === 'I DID IT' && !k.primaryDisabled && !k.googleOffered);
-        check('only exit is a quiet "Just look at the board"', k.exit === 'Just look at the board' && !k.back
+        check('quiet "Just look at the board" exit; Back goes to the WHY screen', k.exit === 'Just look at the board' && k.back
             && await pg.$eval('#ob-exit', (e) => getComputedStyle(e).color === 'rgb(136, 136, 136)' && parseFloat(getComputedStyle(e).fontSize) <= 16));
         check('primary button is large and at the bottom (thumb reach)', k.primaryHeight >= 60 && k.primaryBottom < 110, `${k.primaryHeight} ${k.primaryBottom}`);
         check('fits a small iPhone (375x667) without scrolling', k.fits);
@@ -864,7 +871,6 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         await pg.waitForSelector('#onboard:not([hidden])');
         await pg.evaluate(() => document.fonts.ready);
         check('fits 390x844', (await card(pg)).fits);
-        await atState(pg, 'a2hs');
         await shot(pg, '19_ios_install_card.png');
         await c.close();
     }
@@ -872,113 +878,150 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         const { c, pg } = await newPage({ ...SMALL, userAgent: UA_IPHONE, reducedMotion: 'reduce' });
         await pg.waitForSelector('#onboard:not([hidden])');
         const k = await card(pg);
-        const d0 = await demo(pg);
-        await pg.waitForTimeout(4500);
-        const d1 = await demo(pg);
-        check('prefers-reduced-motion: arrow shown but not bouncing; the drawing does not loop (still on step 1 after 4.5s)', k.arrow === 'ob-arrow bottom' && k.arrowAnim === 'none'
-            && d0.state === 'share' && d1.state === 'share' && d1.caption === 'Tap Share' && d1.tapAnim === 'none' && d1.slide === '0s', JSON.stringify(d1));
-        check('prefers-reduced-motion: a "Next step" button shows the other frames by hand; fits a small iPhone', d1.next && k.fits && (await obTargets(pg)).length === 0);
-        await pg.click('.ob-next');
-        const d2 = await demo(pg);
-        await pg.click('.ob-next'); await pg.click('.ob-next');
-        const d4 = await demo(pg);
-        await pg.click('.ob-next');
-        check('Next step: static frames in order, then back to the first', d2.state === 'scroll' && d2.sheet && d4.state === 'add' && d4.add && d4.caption === 'Tap Add' && (await demo(pg)).state === 'share', JSON.stringify([d2.state, d4.state]));
+        check('prefers-reduced-motion: arrow shown but not bouncing; fits a small iPhone', k.arrow === 'ob-arrow bottom' && k.arrowAnim === 'none' && k.fits && (await how(pg)).moving === 0);
         await c.close();
     }
     {
         const { c, pg } = await newPage({ viewport: { width: 820, height: 1180 }, deviceScaleFactor: 1, hasTouch: true, userAgent: UA_IPAD });
         await pg.waitForSelector('#onboard:not([hidden])');
         const k = await card(pg);
-        check('iPad: Share drawn in the top bar, arrow points to the top right', k.step === 'ios-install' && k.arrow === 'ob-arrow top' && (await demo(pg)).variant === 'ipad' && (await demo(pg)).barTop
+        check('iPad: two icons starting at Share, arrow points to the top right', k.step === 'ios-install' && k.arrow === 'ob-arrow top' && (await how(pg)).labels === 'Tap Share|Add to Home Screen'
             && await pg.$eval('#ob-arrow', (a) => a.getBoundingClientRect().top < 60 && a.getBoundingClientRect().right > innerWidth - 80));
         await c.close();
     }
 
-    // ---- 10a-2. The right drawing for each iPhone browser
-    {   // Safari 26 (current): Share is behind the three dots, bottom right
-        const { c, pg, errs } = await newPage({ ...PHONE2X, userAgent: UA_IOS26 });
+    // ---- 10a-2. WHY screen first, then the right HOW card for each iPhone browser
+    const SIZES = [['390', PHONE2X], ['375', SMALL]];
+    {   // WHY on iPhone (first visit, nothing stored)
+        const { c, pg, errs } = await newPage({ ...PHONE2X, userAgent: UA_IOS26 }, null, false);
         await pg.waitForSelector('#onboard:not([hidden])');
         await pg.evaluate(() => document.fonts.ready);
-        let d = await atState(pg, 'more');
-        check('Safari 26 UA (Version/26, "iPhone OS 18_6") gets the three-dots drawing: 5 steps', d.variant === 'ios26' && d.moreBtn && !d.tools && !d.barTop && d.dots === 5, JSON.stringify(d));
-        check('Safari 26 step 1: "Tap (three dots)", finger pulsing on the dots at the bottom right of the drawn phone', d.caption === 'Tap' && d.captionIcon && d.fingerOn.btn && d.tapAnim === 'sim-tap' && d.dotOn === 0);
-        check('Safari 26: the real arrow bounces at the bottom RIGHT corner of the screen', d.arrow.cls === 'ob-arrow bottom-right' && d.arrow.right < 40 && d.arrow.bottom < 60 && (await card(pg)).arrowAnim === 'ob-bounce', JSON.stringify(d.arrow));
-        const k = await card(pg);
-        check('Safari 26: note for the other tab layouts, plus "Already installed?"; fits 390x844; one I DID IT', k.note.includes('No three dots? Tap Share instead.') && k.note.includes('Already installed?') && k.fits && k.primary === 'I DID IT');
-        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '30_ios26_frame_1_tap_dots.png') });
-        d = await atState(pg, 'share');
-        check('Safari 26 step 2: a small menu pops up, finger on Share', d.caption === 'Tap Share' && d.pop && d.fingerOn.share && !d.sheet && d.dotOn === 1, JSON.stringify(d.fingerOn));
-        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '30_ios26_frame_2_tap_share.png') });
-        d = await atState(pg, 'scroll', 400);
-        check('step 3: the share sheet has slid up; Add to Home Screen is still below the fold', d.caption === 'Scroll down' && d.sheet && !d.pop && !d.a2hsInView && d.tapAnim === 'none');
-        await pg.waitForTimeout(700);
-        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '30_ios26_frame_3_scroll.png') });
-        await pg.waitForTimeout(500);
-        check('step 3: the finger swipes up and the list scrolls', (await demo(pg)).state === 'scroll' && await pg.evaluate(() => new DOMMatrix(getComputedStyle(document.querySelector('.sim-list-in')).transform).m42 < -40));
-        d = await atState(pg, 'a2hs');
-        check('step 4: "Add to Home Screen" is in view, lit, with the finger on it', d.caption === 'Add to Home Screen' && d.a2hsInView && d.a2hsLit && d.fingerOn.a2hs && d.dotOn === 3, JSON.stringify(d.fingerOn));
-        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '30_ios26_frame_4_add_to_home_screen.png') });
-        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '27_ios26_install.png') });
-        d = await atState(pg, 'add');
-        check('step 5: the Add screen, finger on Add (top right), "Open as Web App" switch shown ON', d.caption === 'Tap Add' && d.add && d.fingerOn.add && d.switchRow === 'Open as Web App'
-            && await pg.$eval('.sim-switch', (x) => getComputedStyle(x).backgroundColor === 'rgb(0, 255, 0)'), JSON.stringify(d.fingerOn));
-        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '30_ios26_frame_5_tap_add.png') });
-        d = await atState(pg, 'more');
-        check('then it loops back to step 1', d.state === 'more' && d.dotOn === 0 && !d.add && !d.sheet);
-        check('the drawing is HTML/CSS only (no screenshots of Apple UI): the only image is our own icon', await pg.$$eval('.ob-demo img', (im) => im.length === 1 && im[0].getAttribute('src') === 'icons/icon-192.png'));
+        let k = await card(pg);
+        let w = await why(pg);
+        check('first visit on iPhone opens the WHY screen: SKISTATUS, "See who\'s skiing today."', k.open && k.covers && k.step === 'why' && k.title === 'SKISTATUS' && k.sub === "See who's skiing today.", JSON.stringify(k));
+        check('WHY: a 3-row sample board (green ALEX SKIING, yellow SAM @ 10:30, red JO WORKING)', w.rows === 'skiing ALEX SKIING|later SAM @ 10:30|working JO WORKING', w.rows);
+        const takenNames = Object.keys((await dbGet('names')) || {});
+        check('WHY: clearly sample data (EXAMPLE tag, dashed frame, names nobody on the board has)', w.tag === 'EXAMPLE' && w.dashed === 'dashed'
+            && w.names.every((n) => !takenNames.includes(n.toLowerCase())), takenNames.join());
+        check('WHY: the tiles flip once on load, then stay still', w.flip && w.flipAnim !== 'none' && w.flipCount === '1', JSON.stringify(w));
+        await pg.waitForTimeout(1500);
+        check('WHY: nothing is moving after the flip; no arrow on this screen', await pg.evaluate(() => document.getAnimations().filter((a) => a.playState === 'running').length) === 0 && k.arrow === null);
+        check('WHY: "Tap your dot to tell your crew." and ONE big button "ADD TO HOME SCREEN", plus the quiet exit', w.pitch === 'Tap your dot to tell your crew.' && k.primary === 'ADD TO HOME SCREEN' && k.primaryHeight >= 60
+            && k.exit === 'Just look at the board' && !k.back && !k.googleOffered && !k.counter);
+        check('WHY fits 390x844; tap targets >= 44px', k.fits && (await obTargets(pg)).length === 0);
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '32_why_ios_390.png') });
         await pg.click('#ob-primary');
-        check('I DID IT stops the loop and moves on', (await card(pg)).step === 'ios-open' && (await demo(pg)) === null);
-        check('Safari 26: no console errors', errs.length === 0, errs.join(' | '));
-        await c.close();
-    }
-    {   // small iPhone, Safari 26
-        const { c, pg } = await newPage({ ...SMALL, userAgent: UA_IOS26 });
+        k = await card(pg);
+        check('ADD TO HOME SCREEN -> the HOW card', k.step === 'ios-install' && k.saved.why === true && (await how(pg)) !== null);
+        await pg.click('#ob-back');
+        check('Back on HOW returns to WHY', (await card(pg)).step === 'why');
+        await pg.click('#ob-primary');
+        await pg.reload();
         await pg.waitForSelector('#onboard:not([hidden])');
-        check('Safari 26 card fits a small iPhone (375x667) without scrolling; tap targets >= 44px', (await card(pg)).fits && (await obTargets(pg)).length === 0);
+        check('resumable: after a reload it reopens on HOW, not WHY again', (await card(pg)).step === 'ios-install');
+        check('WHY/HOW on iPhone: no console errors', errs.length === 0, errs.join(' | '));
         await c.close();
     }
-    {   // iOS 17 Safari: Share in the middle of the bottom toolbar
-        const { c, pg } = await newPage({ ...PHONE2X, userAgent: UA_IOS17 });
+    {   // WHY at 375x667 and under reduced motion
+        const { c, pg } = await newPage({ ...SMALL, userAgent: UA_IOS26 }, null, false);
         await pg.waitForSelector('#onboard:not([hidden])');
         await pg.evaluate(() => document.fonts.ready);
-        const d = await atState(pg, 'share');
-        check('iOS 17 UA gets the older-Safari drawing: starts at "Tap Share", 4 steps, no three dots, no switch, arrow bottom centre', d.variant === 'ios18' && d.caption === 'Tap Share' && d.dots === 4
-            && !d.moreBtn && d.tools && d.switchRow === null && d.fingerOn.btn && d.arrow.cls === 'ob-arrow bottom' && d.arrow.mid < 30 && !(await card(pg)).note.includes('three dots'), JSON.stringify(d));
-        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '28_ios18_install.png') });
+        await pg.waitForTimeout(1200);
+        check('WHY fits a small iPhone (375x667) without scrolling', (await card(pg)).step === 'why' && (await card(pg)).fits && (await obTargets(pg)).length === 0);
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '32_why_ios_375.png') });
+        await c.close();
+        const r = await newPage({ ...SMALL, userAgent: UA_IOS26, reducedMotion: 'reduce' }, null, false);
+        await r.pg.waitForSelector('#onboard:not([hidden])');
+        check('WHY under reduced motion: no flip', (await why(r.pg)).flipAnim === 'none');
+        await r.c.close();
+    }
+    for (const [size, dims] of SIZES) {   // Safari 26 (current): Share is behind the three dots, bottom right
+        const { c, pg, errs } = await newPage({ ...dims, userAgent: UA_IOS26 });
+        await pg.waitForSelector('#onboard:not([hidden])');
+        await pg.evaluate(() => document.fonts.ready);
+        const d = await how(pg), k = await card(pg);
+        check(`Safari 26 UA (Version/26) at ${size}px: THREE big icons in one row: three dots -> Share -> Add to Home Screen`, k.step === 'ios-install' && d.labels === 'Tap the three dots|Share|Add to Home Screen'
+            && d.oneRow && d.iconSize >= 70 && d.chevrons === 2 && d.phoneMock === 0 && d.moving === 0, JSON.stringify(d));
+        check(`Safari 26 at ${size}px: one small note "No three dots? Tap Share." and a smaller "Open as Web App: keep on"`, d.notes === 'No three dots? Tap Share.|Open as Web App: keep on'
+            && Number(d.noteSizes.split(',')[1]) < Number(d.noteSizes.split(',')[0]) && Number(d.noteSizes.split(',')[0]) <= 18, d.noteSizes);
+        check(`Safari 26 at ${size}px: icons and notes all in the top half; "Already installed?" is down by the button`, d.lowest <= d.half && d.alreadyTop > d.half && k.note.includes('Already installed?'), `${d.lowest} vs ${d.half}`);
+        check(`Safari 26 at ${size}px: the real arrow bounces slowly at the bottom RIGHT corner`, d.arrow.cls === 'ob-arrow bottom-right' && d.arrow.right < 40 && d.arrow.bottom < 60 && k.arrowAnim === 'ob-bounce' && d.arrow.dur === '1.8s', JSON.stringify(d.arrow));
+        check(`Safari 26 at ${size}px: fits without scrolling, one I DID IT, tap targets >= 44px`, k.fits && k.primary === 'I DID IT' && k.exit === 'Just look at the board' && (await obTargets(pg)).length === 0);
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, `33_how_ios26_${size}.png`) });
+        check(`Safari 26 at ${size}px: no console errors`, errs.length === 0, errs.join(' | '));
+        await c.close();
+    }
+    for (const [size, dims] of SIZES) {   // iOS 17 Safari: Share in the middle of the bottom toolbar
+        const { c, pg } = await newPage({ ...dims, userAgent: UA_IOS17 });
+        await pg.waitForSelector('#onboard:not([hidden])');
+        await pg.evaluate(() => document.fonts.ready);
+        const d = await how(pg);
+        check(`iOS 17 UA at ${size}px: TWO icons starting at Share, no three-dots note, arrow bottom centre, top half, fits`, d.labels === 'Tap Share|Add to Home Screen' && d.notes === '' && d.arrow.cls === 'ob-arrow bottom'
+            && d.arrow.mid < 30 && d.lowest <= d.half && (await card(pg)).fits, JSON.stringify(d));
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, `34_how_ios17_${size}.png`) });
         await c.close();
     }
     {   // version unreadable: assume the current Safari
         const { c, pg } = await newPage({ ...PHONE2X, userAgent: UA_IOS_NOVERSION });
         await pg.waitForSelector('#onboard:not([hidden])');
-        check('iPhone Safari with no readable version defaults to the Safari 26 drawing', (await demo(pg)).variant === 'ios26');
+        check('iPhone Safari with no readable version defaults to the Safari 26 card (three icons)', (await how(pg)).labels.startsWith('Tap the three dots'));
         await c.close();
     }
-    {   // Chrome on iPhone: Share at the top right, in the address bar
-        const { c, pg, errs } = await newPage({ ...PHONE2X, userAgent: UA_CHROME_IOS });
+    for (const [size, dims] of SIZES) {   // Chrome on iPhone: Share at the top right, in the address bar
+        const { c, pg, errs } = await newPage({ ...dims, userAgent: UA_CHROME_IOS });
         await pg.waitForSelector('#onboard:not([hidden])');
         await pg.evaluate(() => document.fonts.ready);
-        const d = await atState(pg, 'share');
-        const k = await card(pg);
-        check('Chrome on iPhone gets its own install card (not "Open in Safari"): Share drawn at the top right', k.step === 'ios-install' && d.variant === 'chrome' && d.barTop && !d.moreBtn && d.fingerOn.btn
-            && d.caption === 'Tap Share' && d.dots === 4 && d.switchRow === null, JSON.stringify(d));
-        check('Chrome on iPhone: the real arrow bounces at the top right; no sign-in offered in the tab; fits', d.arrow.cls === 'ob-arrow top' && d.arrow.right < 60 && d.arrow.top < 60 && !k.googleOffered && k.fits, JSON.stringify(d.arrow));
-        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '29_chrome_ios_install.png') });
-        check('Chrome on iPhone: no console errors', errs.length === 0, errs.join(' | '));
+        const d = await how(pg), k = await card(pg);
+        check(`Chrome on iPhone at ${size}px: its own HOW card (not "Open in Safari"): two icons starting at Share, arrow top right`, k.step === 'ios-install' && d.labels === 'Tap Share|Add to Home Screen' && d.notes === ''
+            && d.arrow.cls === 'ob-arrow top' && d.arrow.right < 60 && d.arrow.top < 60 && !k.googleOffered && k.fits && d.lowest <= d.half, JSON.stringify(d));
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, `35_how_chrome_${size}.png`) });
+        check(`Chrome on iPhone at ${size}px: no console errors`, errs.length === 0, errs.join(' | '));
         await c.close();
     }
     {   // reduced motion on Safari 26
         const { c, pg } = await newPage({ ...PHONE2X, userAgent: UA_IOS26, reducedMotion: 'reduce' });
         await pg.waitForSelector('#onboard:not([hidden])');
-        await pg.evaluate(() => document.fonts.ready);
-        await pg.waitForTimeout(4500);
-        const d = await demo(pg);
-        check('Safari 26 + reduced motion: static first frame (three dots) with the arrow, no loop, nothing pulsing', d.variant === 'ios26' && d.state === 'more' && d.tapAnim === 'none' && d.next
-            && d.arrow.cls === 'ob-arrow bottom-right' && (await card(pg)).arrowAnim === 'none' && (await card(pg)).fits, JSON.stringify(d));
-        await pg.click('.ob-next');
-        check('Safari 26 + reduced motion: Next step shows the Share menu frame at once', (await demo(pg)).state === 'share' && (await demo(pg)).pop);
-        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '31_ios26_reduced_motion.png') });
+        const d = await how(pg);
+        check('Safari 26 + reduced motion: same icons, arrow in place but not bouncing', d.labels.startsWith('Tap the three dots') && d.arrow.cls === 'ob-arrow bottom-right' && (await card(pg)).arrowAnim === 'none' && d.moving === 0);
         await c.close();
+    }
+    for (const [size, dims] of SIZES) {   // WHY on Android: the button is Chrome's real install prompt
+        const { c, pg, errs } = await newPage({ ...dims, userAgent: UA_ANDROID }, null, false);
+        await pg.waitForSelector('#onboard:not([hidden])');
+        await pg.evaluate(() => document.fonts.ready);
+        await pg.waitForTimeout(1200);
+        const k = await card(pg), w = await why(pg);
+        check(`Android first visit at ${size}px: the same WHY screen, button ADD TO HOME SCREEN, fits`, k.step === 'why' && k.title === 'SKISTATUS' && w.rows.startsWith('skiing ALEX SKIING') && k.primary === 'ADD TO HOME SCREEN'
+            && !k.primaryDisabled && k.exit === 'Just look at the board' && k.fits && k.arrow === null);
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, `36_why_android_${size}.png`) });
+        if (size === '390') {
+            await pg.evaluate((o) => { const e = new Event('beforeinstallprompt', { cancelable: true }); e.prompt = () => { window.__prompted = (window.__prompted || 0) + 1; }; e.userChoice = Promise.resolve({ outcome: o }); window.dispatchEvent(e); }, 'accepted');
+            await pg.click('#ob-primary');
+            await pg.waitForFunction(() => document.getElementById('onboard').dataset.step === 'android-open', null, { timeout: 5000 }).catch(() => {});
+            check('Android WHY: the button fires Chrome\'s real install prompt; accepted -> "INSTALLED."', await pg.evaluate(() => window.__prompted) === 1 && (await card(pg)).step === 'android-open');
+        } else {
+            await pg.click('#ob-primary');
+            check('Android WHY with no install prompt from Chrome yet: the button moves on to the install card', (await card(pg)).step === 'android-install' && (await card(pg)).saved.why === true);
+        }
+        check(`Android WHY at ${size}px: no console errors`, errs.length === 0, errs.join(' | '));
+        await c.close();
+    }
+    {   // WHY on desktop, and where it must NOT show
+        const { c, pg } = await newPage({ viewport: { width: 1280, height: 800 } }, null, false);
+        await pg.waitForSelector('#onboard:not([hidden])');
+        let k = await card(pg);
+        check('desktop first visit: WHY screen with "Use it here anyway"', k.step === 'why' && k.primary === 'ADD TO HOME SCREEN' && k.exit === 'Use it here anyway' && k.fits);
+        await pg.click('#ob-primary');
+        check('desktop: the button leads to the QR card', (await card(pg)).step === 'desktop');
+        await c.close();
+        const a = await newPage({ ...PHONE2X, userAgent: UA_INSTAGRAM }, null, false);
+        await a.pg.waitForSelector('#onboard:not([hidden])');
+        check('in-app browser, nothing stored: straight to "Open this in Safari", no WHY', (await card(a.pg)).step === 'open-browser');
+        await a.c.close();
+        const b = await newPage({ ...PHONE2X, userAgent: UA_IOS26 }, viaDisplayMode, false);
+        await b.pg.waitForSelector('#onboard:not([hidden])');
+        check('installed app, nothing stored: no WHY or HOW cards, straight to sign-in', (await card(b.pg)).step === 'signin');
+        await b.c.close();
     }
 
     // ---- 10b. iPhone, in-app browser -> "Open this in Safari"

@@ -76,20 +76,21 @@ is heading up later (and when).
 - **Installable (PWA).** `manifest.webmanifest` + `sw.js`.
 - **Guided install and setup.** On a first visit a full-screen card opens, chosen from
   where the page is running. There are no step counters.
-  - iPhone/iPad: one card with a small drawn phone (HTML/CSS, `buildIosDemo` in
-    `app.js`) that acts out the taps in a loop, one short caption per step, plus a
-    bouncing arrow at the edge of the real screen where the real button sits. Which
-    drawing is chosen from the browser's name (`IOS_VARIANT`):
-    - Safari 26 and newer, or version unreadable: Tap the three dots (bottom right) ->
-      Tap Share -> Scroll down -> Add to Home Screen -> Tap Add, with the "Open as
-      Web App" switch shown on. A note covers the other tab layouts ("No three dots?
-      Tap Share instead.").
-    - Safari 18 and older: Tap Share (middle of the bottom toolbar) -> Scroll down ->
-      Add to Home Screen -> Tap Add.
-    - Chrome on iPhone, and iPad Safari: the same four steps with Share at the top
-      right.
-    Under reduced motion nothing loops: the first frame stays, and a "Next step"
-    button shows the others. Then "I did it".
+  - Not installed yet (iPhone, Android, desktop): first a WHY screen. "See who's
+    skiing today.", a three-row made-up sample board (dashed frame, EXAMPLE tag, names
+    ALEX / SAM / JO) whose tiles flip once, "Tap your dot to tell your crew.", and one
+    button, ADD TO HOME SCREEN. On Android that button is Chrome's real install prompt
+    when Chrome offers one; otherwise it moves on to the install card.
+  - iPhone/iPad, HOW screen: one row of big icons with a small label under each, kept
+    in the top half of the screen because the share sheet covers the bottom half, plus
+    a slow bouncing arrow at the edge of the screen where the real first button sits.
+    The card is chosen from the browser's name (`IOS_VARIANT`):
+    - Safari 26 and newer, or version unreadable: three dots -> Share -> Add to Home
+      Screen, arrow bottom right, with the notes "No three dots? Tap Share." and a
+      smaller "Open as Web App: keep on".
+    - Safari 18 and older: Share -> Add to Home Screen, arrow bottom centre.
+    - Chrome on iPhone, and iPad Safari: the same two icons, arrow top right.
+    Then "I did it". Under reduced motion the arrow does not bounce.
   - iPhone in an in-app browser (Instagram and the like) or another browser such as
     Firefox: "Open this in Safari" + Copy link.
   - Android Chrome: one card with an Install button (Chrome's own prompt), or menu
@@ -183,7 +184,7 @@ Both scripts run only against the emulators and reset the emulator data when the
 
 ```bash
 node qc/1_rules_test.mjs                 # 82 rules checks, no dependencies
-node qc/2_ui_test.js [screenshot-dir]    # 273 browser checks, needs the playwright package
+node qc/2_ui_test.js [screenshot-dir]    # 293 browser checks, needs the playwright package
                                          # and its full Chromium (npx playwright install chromium)
 ```
 
@@ -268,7 +269,7 @@ See SETUP.md for the manual check after cutover.
     the Share button", then scroll to Add to Home Screen, turn on Open as Web App, tap
     Add; iOS 18: Share button, scroll, Add to Home Screen) and MacRumors' iOS 26
     how-to (the three dots sit to the right of the address bar). The tab layout cannot
-    be read from a web page, so Safari 26 is drawn in its default (Compact) layout.
+    be read from a web page, so Safari 26 is shown in its default (Compact) layout.
     Chrome's Share position (top right, in the address bar) and the iPad layout rest
     on third-party guides only and should be checked on a real device.
 

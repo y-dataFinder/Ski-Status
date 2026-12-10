@@ -40,7 +40,7 @@ const SUGGEST_STEP = 15;                    // the faded suggestion is the next 
 // Shown in the settings sheet so it is easy to tell which version a phone is running.
 // Bump it (date + a letter) whenever the app's files change; qc/2_ui_test.js checks it
 // is not older than the last commit.
-const BUILD = '2026-12-10c';
+const BUILD = '2026-12-10d';
 // Words of letters / digits / . ' - separated by single spaces (same pattern as the rules).
 const NAME_RE = /^[A-Za-z0-9.'-]+( [A-Za-z0-9.'-]+)*$/;
 const BOARD_KEY = 'skistatus.board';           // last-seen board, painted first on the next launch
@@ -82,7 +82,7 @@ const IS_IPAD = /iPad/.test(UA) || (navigator.platform === 'MacIntel' && navigat
 const IS_ANDROID = /Android/.test(UA);
 // Chrome on iPhone can add to the home screen too (iOS 16.4 and later).
 const IS_IOS_CHROME = IS_IOS && !IN_APP_BROWSER && /CriOS/.test(UA);
-// Which browser layout the iPhone install card draws. Safari says its version as
+// Which browser the iPhone "how to install" card is written for. Safari says its version as
 // "Version/26.0" (the "iPhone OS" part of the string is frozen and cannot be trusted).
 //   ios26  - Safari 26+: Share is behind the "..." button, bottom right. Also the default
 //            when the version cannot be read.
@@ -1166,11 +1166,11 @@ function myStatusToday() {
 // in-app path is worked out from what is actually true (signed in? named? posted?).
 function onboardStep() {
     switch (SITUATION) {
-        case 'ios-safari': return (onboard.step || 0) >= 1 ? 'ios-open' : 'ios-install';
+        case 'ios-safari': return (onboard.step || 0) >= 1 ? 'ios-open' : onboard.why ? 'ios-install' : 'why';
         case 'ios-other':
         case 'android-other': return 'open-browser';
-        case 'android': return (onboard.step || 0) >= 1 ? 'android-open' : 'android-install';
-        case 'desktop': return 'desktop';
+        case 'android': return (onboard.step || 0) >= 1 ? 'android-open' : onboard.why ? 'android-install' : 'why';
+        case 'desktop': return onboard.why ? 'desktop' : 'why';
         default:
             if (!authReady) return null;
             if (!user) return 'signin';
@@ -1205,70 +1205,68 @@ function setCard({ step, title, sub = '', visual = '', notes = [], primary = nul
 const goToStep = (step) => { saveOnboard({ step }); renderOnboard(); };
 
 // ---------------------------------------------------------------------------
-// iPhone install demo: a small drawn phone that acts out the taps, one step at a time,
-// with a one-line caption in step. The drawing is driven by one attribute, data-state,
-// on the demo element; styles.css moves the sheet, list and finger for each state.
+// The two install screens: WHY (what the app is, with a made-up sample board) and, on
+// iPhone, HOW (the two or three buttons to tap, as big icons).
 // ---------------------------------------------------------------------------
-const IOS_DEMO_STEP_MS = 1900;
-const ICON_MORE = '<svg class="sim-more" viewBox="0 0 48 48" fill="currentColor" aria-hidden="true"><circle cx="10" cy="24" r="4"/><circle cx="24" cy="24" r="4"/><circle cx="38" cy="24" r="4"/></svg>';
-const SHARE_STEPS = [['share', 'Tap Share'], ['scroll', 'Scroll down'], ['a2hs', 'Add to Home Screen'], ['add', 'Tap Add']];
-const IOS_DEMOS = {
-    // [state, caption]; `arrow` is where the real button sits on the person's own screen
-    ios26: { arrow: 'bottom-right', steps: [['more', `Tap ${ICON_MORE}`], ...SHARE_STEPS],
-        note: 'No three dots? Tap Share instead.' },
-    ios18: { arrow: 'bottom', steps: SHARE_STEPS },
-    chrome: { arrow: 'top', steps: SHARE_STEPS },
-    ipad: { arrow: 'top', steps: SHARE_STEPS },
+const ICON_MORE = '<svg viewBox="0 0 48 48" fill="currentColor" aria-hidden="true"><circle cx="10" cy="24" r="4"/><circle cx="24" cy="24" r="4"/><circle cx="38" cy="24" r="4"/></svg>';
+const ICON_NEXT = '<svg class="ob-how-next" viewBox="0 0 24 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 14l12 10L6 34"/></svg>';
+// Where the first button sits on the person's own screen (for the bouncing arrow), and
+// whether Share is hidden behind the three dots.
+const IOS_HOW = {
+    ios26: { arrow: 'bottom-right', more: true },
+    ios18: { arrow: 'bottom', more: false },
+    chrome: { arrow: 'top', more: false },
+    ipad: { arrow: 'top', more: false },
 };
-let obDemoTimer = null;
+// Made-up people, so nobody mistakes the preview for the real board.
+const SAMPLE_BOARD = [['skiing', 'ALEX', 'SKIING'], ['later', 'SAM', '@ 10:30'], ['working', 'JO', 'WORKING']];
 
-function buildIosDemo(variant) {
-    const { steps } = IOS_DEMOS[variant];
-    const bar = variant === 'ios18'
-        ? `<div class="sim-bar"><span class="sim-url">ski-status</span><div class="sim-tools"><i></i><i></i><span class="sim-btn">${ICON_SHARE}</span><i></i><i></i></div></div>`
-        : `<div class="sim-bar"><span class="sim-url">ski-status</span><span class="sim-btn">${variant === 'ios26' ? ICON_MORE : ICON_SHARE}</span></div>`;
-    const pop = variant === 'ios26' ? `<div class="sim-pop"><div class="sim-row on">Share${ICON_SHARE}</div><div class="sim-row"><i></i></div><div class="sim-row"><i></i></div></div>` : '';
-    const rows = ['Copy', 'Add to Reading List', 'Add Bookmark', 'Add to Favorites', '', 'Find on Page']
-        .map((t) => `<div class="sim-row">${t || '<i></i>'}</div>`).join('');
-    const webApp = variant === 'ios26' ? '<div class="sim-switch-row">Open as Web App<span class="sim-switch"></span></div>' : '';
-    const root = document.createElement('div');
-    root.className = 'ob-demo';
-    root.dataset.variant = variant;
-    root.innerHTML = `<div class="sim" role="img" aria-label="Animation of the steps listed below">`
-        + `<div class="sim-page"><b>SKISTATUS</b><i></i><i></i><i></i></div>${bar}${pop}`
-        + `<div class="sim-sheet"><div class="sim-head">SKISTATUS</div><div class="sim-apps"><i></i><i></i><i></i><i></i></div>`
-        + `<div class="sim-list"><div class="sim-list-in">${rows}<div class="sim-row a2hs">Add to Home Screen${ICON_ADD}</div><div class="sim-row"><i></i></div></div></div></div>`
-        + `<div class="sim-add"><div class="sim-head"><span>Cancel</span><span class="sim-add-btn">Add</span></div>`
-        + `<div class="sim-add-app"><img src="icons/icon-192.png" alt="" width="30" height="30"><span>SKISTATUS</span></div>${webApp}</div>`
-        + `<div class="sim-finger"></div></div>`
-        + `<p class="ob-caption"></p><div class="ob-dots">${steps.map(() => '<i></i>').join('')}</div>`
-        // screen readers get the whole list at once instead of the changing caption
-        + `<ol class="sr-only">${steps.map(([, text]) => `<li>${text.replace(/<svg.*<\/svg>/, 'the three dots')}</li>`).join('')}`
-        + `${variant === 'ios26' ? '<li>Keep Open as Web App switched on</li>' : ''}</ol>`;
-    const caption = root.querySelector('.ob-caption');
-    caption.setAttribute('aria-hidden', 'true');
-    const dots = [...root.querySelectorAll('.ob-dots i')];
-    let at = 0;
-    const show = (n) => {
-        at = n;
-        root.dataset.state = steps[n][0];
-        caption.innerHTML = steps[n][1];
-        dots.forEach((d, j) => d.classList.toggle('on', j === n));
-    };
-    show(0);
-    clearInterval(obDemoTimer);
-    if (reducedMotion) {
-        // No loop: the first frame stays put, and a small button steps through the rest.
-        const next = document.createElement('button');
-        next.type = 'button';
-        next.className = 'link-btn ob-next';
-        next.textContent = 'Next step';
-        next.addEventListener('click', () => show((at + 1) % steps.length));
-        root.append(next);
-    } else {
-        obDemoTimer = setInterval(() => show((at + 1) % steps.length), IOS_DEMO_STEP_MS);
+function buildWhy() {
+    const wrap = document.createElement('div');
+    wrap.className = 'ob-why';
+    const board = document.createElement('div');
+    board.className = 'ob-sample';
+    board.setAttribute('role', 'img');
+    board.setAttribute('aria-label', 'Example board: Alex is skiing, Sam is skiing later at 10:30, Jo is working');
+    const tag = document.createElement('span');
+    tag.className = 'ob-sample-tag';
+    tag.textContent = 'EXAMPLE';
+    board.append(tag);
+    for (const [status, name, text] of SAMPLE_BOARD) {
+        const row = document.createElement('div');
+        row.className = 'ob-sample-row';
+        const dot = document.createElement('span');
+        dot.className = `status-indicator ${status}`;
+        const who = document.createElement('span');
+        who.className = 'ob-sample-name';
+        who.textContent = name;
+        row.append(dot, who, flap(text, true));           // the tiles flip once, then stay still
+        board.append(row);
     }
-    return root;
+    const pitch = document.createElement('p');
+    pitch.className = 'ob-pitch';
+    pitch.textContent = 'Tap your dot to tell your crew.';
+    wrap.append(board, pitch);
+    return wrap;
+}
+
+function buildHow(variant) {
+    const { more } = IOS_HOW[variant];
+    const step = (icon, label) => `<li class="ob-how-step"><span class="ob-how-icon">${icon}</span><span class="ob-how-label">${label}</span></li>`;
+    const steps = [...(more ? [step(ICON_MORE, `Tap <span class="ob-how-dots">${ICON_MORE}</span><span class="sr-only">the three dots</span>`)] : []),
+        step(ICON_SHARE, more ? 'Share' : 'Tap Share'), step(ICON_ADD, 'Add to Home Screen')];
+    const wrap = document.createElement('div');
+    wrap.className = 'ob-how-wrap';
+    wrap.innerHTML = `<ol class="ob-how">${steps.join(ICON_NEXT)}</ol>`
+        + (more ? '<p class="ob-how-note">No three dots? Tap Share.</p><p class="ob-how-note minor">Open as Web App: keep on</p>' : '');
+    return wrap;
+}
+
+// WHY screen button. On Android it is Chrome's real install prompt when Chrome offers one.
+function whyNext() {
+    saveOnboard({ why: true });
+    if (SITUATION === 'android' && installPrompt) { androidInstall(); return; }
+    renderOnboard();
 }
 
 function renderOnboard() {
@@ -1288,18 +1286,21 @@ function renderOnboard() {
     if (key === obShown) return;
     if (obShown.split('/')[0] !== step) setMessage(ob.message, '');
     obShown = key;
-    clearInterval(obDemoTimer);              // a card change ends the install demo's loop
 
     switch (step) {
-        case 'ios-install': {
-            // One card: the drawn phone acts out the taps, and the bouncing arrow points at
-            // the real button on the person's own screen.
-            const demo = IOS_DEMOS[IOS_VARIANT];
-            setCard({ step, title: 'ADD TO HOME SCREEN', visual: buildIosDemo(IOS_VARIANT),
-                notes: [...(demo.note ? [demo.note] : []), ALREADY_INSTALLED],
-                primary: 'I DID IT', action: () => goToStep(1), arrow: demo.arrow });
+        case 'why':
+            // First screen everywhere the app is not installed yet: what it is, in one look.
+            setCard({ step, title: 'SKISTATUS', sub: "See who's skiing today.", visual: buildWhy(),
+                primary: 'ADD TO HOME SCREEN', action: whyNext,
+                exit: SITUATION === 'desktop' ? 'Use it here anyway' : 'Just look at the board' });
             break;
-        }
+        case 'ios-install':
+            // HOW: big icons for the taps, kept in the top half of the screen (the share
+            // sheet covers the bottom half), and an arrow at the real first button.
+            setCard({ step, title: 'ADD TO HOME SCREEN', visual: buildHow(IOS_VARIANT), notes: [ALREADY_INSTALLED],
+                primary: 'I DID IT', action: () => goToStep(1), arrow: IOS_HOW[IOS_VARIANT].arrow,
+                back: () => { saveOnboard({ why: false }); renderOnboard(); } });
+            break;
         case 'ios-open':
             setCard({ step, title: 'NOW OPEN SKISTATUS', sub: 'It is on your home screen.',
                 visual: APP_ICON, notes: ['You sign in inside the app, not in this tab.'], back: () => goToStep(0) });
@@ -1380,7 +1381,6 @@ function openOnboard() {
 }
 
 function closeOnboard() {
-    clearInterval(obDemoTimer);
     obOpen = false;
     obEl.hidden = true;
     document.body.classList.remove('ob-open');
