@@ -40,7 +40,7 @@ const SUGGEST_STEP = 15;                    // the faded suggestion is the next 
 // Shown in the settings sheet so it is easy to tell which version a phone is running.
 // Bump it (date + a letter) whenever the app's files change; qc/2_ui_test.js checks it
 // is not older than the last commit.
-const BUILD = '2026-12-10b';
+const BUILD = '2026-12-10c';
 // Words of letters / digits / . ' - separated by single spaces (same pattern as the rules).
 const NAME_RE = /^[A-Za-z0-9.'-]+( [A-Za-z0-9.'-]+)*$/;
 const BOARD_KEY = 'skistatus.board';           // last-seen board, painted first on the next launch
@@ -80,11 +80,25 @@ const IN_APP_BROWSER = /FBAN|FBAV|FB_IAB|Instagram|Line\/|Snapchat|LinkedInApp|G
 const IS_IOS_SAFARI = IS_IOS && !IN_APP_BROWSER && !/CriOS|FxiOS|EdgiOS|OPiOS/.test(UA);
 const IS_IPAD = /iPad/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const IS_ANDROID = /Android/.test(UA);
+// Chrome on iPhone can add to the home screen too (iOS 16.4 and later).
+const IS_IOS_CHROME = IS_IOS && !IN_APP_BROWSER && /CriOS/.test(UA);
+// Which browser layout the iPhone install card draws. Safari says its version as
+// "Version/26.0" (the "iPhone OS" part of the string is frozen and cannot be trusted).
+//   ios26  - Safari 26+: Share is behind the "..." button, bottom right. Also the default
+//            when the version cannot be read.
+//   ios18  - Safari 18 and older: Share is in the middle of the bottom toolbar.
+//   chrome - Chrome: Share is at the top right, in the address bar.
+//   ipad   - iPad Safari: Share is in the toolbar at the top right.
+const SAFARI_VERSION = Number((UA.match(/Version\/(\d+)/) || [])[1]) || 0;
+const IOS_VARIANT = IS_IOS_CHROME ? 'chrome'
+    : IS_IPAD ? 'ipad'
+    : (SAFARI_VERSION > 0 && SAFARI_VERSION < 26) ? 'ios18'
+    : 'ios26';
 // Where this page is running. "Installed" can only be judged for this window: a browser
 // tab cannot tell whether the app is already on the home screen.
 const SITUATION = IS_STANDALONE ? 'app'
-    : IS_IOS_SAFARI ? 'ios-safari'
-    : IS_IOS ? 'ios-other'                                   // Chrome on iPhone, in-app browsers
+    : (IS_IOS_SAFARI || IS_IOS_CHROME) ? 'ios-safari'        // an iPhone browser that can install
+    : IS_IOS ? 'ios-other'                                   // in-app browsers, other iPhone browsers
     : IS_ANDROID ? (IN_APP_BROWSER ? 'android-other' : 'android')
     : 'desktop';
 const ON_PHONE_BROWSER = SITUATION !== 'app' && SITUATION !== 'desktop';
@@ -1190,6 +1204,73 @@ function setCard({ step, title, sub = '', visual = '', notes = [], primary = nul
 
 const goToStep = (step) => { saveOnboard({ step }); renderOnboard(); };
 
+// ---------------------------------------------------------------------------
+// iPhone install demo: a small drawn phone that acts out the taps, one step at a time,
+// with a one-line caption in step. The drawing is driven by one attribute, data-state,
+// on the demo element; styles.css moves the sheet, list and finger for each state.
+// ---------------------------------------------------------------------------
+const IOS_DEMO_STEP_MS = 1900;
+const ICON_MORE = '<svg class="sim-more" viewBox="0 0 48 48" fill="currentColor" aria-hidden="true"><circle cx="10" cy="24" r="4"/><circle cx="24" cy="24" r="4"/><circle cx="38" cy="24" r="4"/></svg>';
+const SHARE_STEPS = [['share', 'Tap Share'], ['scroll', 'Scroll down'], ['a2hs', 'Add to Home Screen'], ['add', 'Tap Add']];
+const IOS_DEMOS = {
+    // [state, caption]; `arrow` is where the real button sits on the person's own screen
+    ios26: { arrow: 'bottom-right', steps: [['more', `Tap ${ICON_MORE}`], ...SHARE_STEPS],
+        note: 'No three dots? Tap Share instead.' },
+    ios18: { arrow: 'bottom', steps: SHARE_STEPS },
+    chrome: { arrow: 'top', steps: SHARE_STEPS },
+    ipad: { arrow: 'top', steps: SHARE_STEPS },
+};
+let obDemoTimer = null;
+
+function buildIosDemo(variant) {
+    const { steps } = IOS_DEMOS[variant];
+    const bar = variant === 'ios18'
+        ? `<div class="sim-bar"><span class="sim-url">ski-status</span><div class="sim-tools"><i></i><i></i><span class="sim-btn">${ICON_SHARE}</span><i></i><i></i></div></div>`
+        : `<div class="sim-bar"><span class="sim-url">ski-status</span><span class="sim-btn">${variant === 'ios26' ? ICON_MORE : ICON_SHARE}</span></div>`;
+    const pop = variant === 'ios26' ? `<div class="sim-pop"><div class="sim-row on">Share${ICON_SHARE}</div><div class="sim-row"><i></i></div><div class="sim-row"><i></i></div></div>` : '';
+    const rows = ['Copy', 'Add to Reading List', 'Add Bookmark', 'Add to Favorites', '', 'Find on Page']
+        .map((t) => `<div class="sim-row">${t || '<i></i>'}</div>`).join('');
+    const webApp = variant === 'ios26' ? '<div class="sim-switch-row">Open as Web App<span class="sim-switch"></span></div>' : '';
+    const root = document.createElement('div');
+    root.className = 'ob-demo';
+    root.dataset.variant = variant;
+    root.innerHTML = `<div class="sim" role="img" aria-label="Animation of the steps listed below">`
+        + `<div class="sim-page"><b>SKISTATUS</b><i></i><i></i><i></i></div>${bar}${pop}`
+        + `<div class="sim-sheet"><div class="sim-head">SKISTATUS</div><div class="sim-apps"><i></i><i></i><i></i><i></i></div>`
+        + `<div class="sim-list"><div class="sim-list-in">${rows}<div class="sim-row a2hs">Add to Home Screen${ICON_ADD}</div><div class="sim-row"><i></i></div></div></div></div>`
+        + `<div class="sim-add"><div class="sim-head"><span>Cancel</span><span class="sim-add-btn">Add</span></div>`
+        + `<div class="sim-add-app"><img src="icons/icon-192.png" alt="" width="30" height="30"><span>SKISTATUS</span></div>${webApp}</div>`
+        + `<div class="sim-finger"></div></div>`
+        + `<p class="ob-caption"></p><div class="ob-dots">${steps.map(() => '<i></i>').join('')}</div>`
+        // screen readers get the whole list at once instead of the changing caption
+        + `<ol class="sr-only">${steps.map(([, text]) => `<li>${text.replace(/<svg.*<\/svg>/, 'the three dots')}</li>`).join('')}`
+        + `${variant === 'ios26' ? '<li>Keep Open as Web App switched on</li>' : ''}</ol>`;
+    const caption = root.querySelector('.ob-caption');
+    caption.setAttribute('aria-hidden', 'true');
+    const dots = [...root.querySelectorAll('.ob-dots i')];
+    let at = 0;
+    const show = (n) => {
+        at = n;
+        root.dataset.state = steps[n][0];
+        caption.innerHTML = steps[n][1];
+        dots.forEach((d, j) => d.classList.toggle('on', j === n));
+    };
+    show(0);
+    clearInterval(obDemoTimer);
+    if (reducedMotion) {
+        // No loop: the first frame stays put, and a small button steps through the rest.
+        const next = document.createElement('button');
+        next.type = 'button';
+        next.className = 'link-btn ob-next';
+        next.textContent = 'Next step';
+        next.addEventListener('click', () => show((at + 1) % steps.length));
+        root.append(next);
+    } else {
+        obDemoTimer = setInterval(() => show((at + 1) % steps.length), IOS_DEMO_STEP_MS);
+    }
+    return root;
+}
+
 function renderOnboard() {
     if (!obOpen) return;
     const step = onboardStep();
@@ -1207,21 +1288,18 @@ function renderOnboard() {
     if (key === obShown) return;
     if (obShown.split('/')[0] !== step) setMessage(ob.message, '');
     obShown = key;
+    clearInterval(obDemoTimer);              // a card change ends the install demo's loop
 
     switch (step) {
-        case 'ios-install':
-            // One card: a looping drawing of the three taps, with a caption for each.
-            setCard({ step, title: 'ADD TO HOME SCREEN',
-                sub: IS_IPAD ? 'Start with Share, at the top of Safari.' : 'Start with Share, in the bar at the bottom of Safari.',
-                visual: `<div class="ob-loop" aria-hidden="true">`
-                    + `<div class="ob-frame f1"><div class="ob-tile">${ICON_SHARE}</div></div>`
-                    + `<div class="ob-frame f2"><div class="ob-menu"><div class="ob-menu-row">Add Bookmark</div>`
-                    + `<div class="ob-menu-row on">Add to Home Screen${ICON_ADD}</div><div class="ob-menu-row">Find on Page</div></div></div>`
-                    + `<div class="ob-frame f3"><div class="ob-menu"><div class="ob-menu-row head"><span>Cancel</span><span class="on">Add</span></div></div></div>`
-                    + `</div><ol class="ob-steps"><li class="s1">Tap Share</li><li class="s2">Tap Add to Home Screen</li><li class="s3">Tap Add</li></ol>`,
-                notes: [ALREADY_INSTALLED],
-                primary: 'I DID IT', action: () => goToStep(1), arrow: IS_IPAD ? 'top' : 'bottom' });
+        case 'ios-install': {
+            // One card: the drawn phone acts out the taps, and the bouncing arrow points at
+            // the real button on the person's own screen.
+            const demo = IOS_DEMOS[IOS_VARIANT];
+            setCard({ step, title: 'ADD TO HOME SCREEN', visual: buildIosDemo(IOS_VARIANT),
+                notes: [...(demo.note ? [demo.note] : []), ALREADY_INSTALLED],
+                primary: 'I DID IT', action: () => goToStep(1), arrow: demo.arrow });
             break;
+        }
         case 'ios-open':
             setCard({ step, title: 'NOW OPEN SKISTATUS', sub: 'It is on your home screen.',
                 visual: APP_ICON, notes: ['You sign in inside the app, not in this tab.'], back: () => goToStep(0) });
@@ -1302,6 +1380,7 @@ function openOnboard() {
 }
 
 function closeOnboard() {
+    clearInterval(obDemoTimer);
     obOpen = false;
     obEl.hidden = true;
     document.body.classList.remove('ob-open');

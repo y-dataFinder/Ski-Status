@@ -604,61 +604,397 @@ body.ob-open {
 }
 
 /* looping drawing of the three iPhone taps: one frame shows at a time */
-.ob-loop {
-    position: relative;
-    width: 100%;
-    height: 136px;
+/* iPhone install demo: a drawn phone, 200 x 290, that acts out the taps. Everything inside
+   is placed in pixels from the phone's top-left corner, and app.js only changes
+   data-state on .ob-demo (more / share / scroll / a2hs / add). */
+.ob-demo {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
 }
 
-.ob-frame {
+.sim {
+    position: relative;
+    width: 200px;
+    height: 290px;
+    border: 2px solid #666666;
+    border-radius: 24px;
+    overflow: hidden;
+    background-color: #000000;
+    font-size: 13px;
+    letter-spacing: 0.5px;
+    text-align: left;
+    color: #bbbbbb;
+}
+
+.sim i {                               /* grey placeholder bar */
+    display: block;
+    height: 6px;
+    border-radius: 3px;
+    background-color: #3a3a3a;
+}
+
+.sim-page {
+    padding: 18px 14px 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.sim-page b {
+    font-weight: normal;
+    font-size: 17px;
+    letter-spacing: 2px;
+    text-align: center;
+    color: #888888;
+}
+
+.sim-page i {
+    height: 16px;
+    border-radius: 0;
+    background: none;
+    border: 1px solid #333333;
+}
+
+/* browser bar: bottom for Safari, top for Chrome and iPad */
+.sim-bar {
     position: absolute;
-    inset: 0;
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    display: flex;
+    gap: 6px;
+    align-items: center;
+}
+
+.sim-url {
+    flex: 1;
+    height: 28px;
+    line-height: 28px;
+    border-radius: 14px;
+    background-color: #222222;
+    text-align: center;
+    color: #888888;
+}
+
+.sim-btn {
+    width: 28px;
+    height: 28px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    background-color: #222222;
     display: flex;
     align-items: center;
     justify-content: center;
-    opacity: 0;
-    animation: ob-frame 7.5s infinite;
+    color: #ffffff;
 }
 
-.ob-frame.f2 { animation-delay: 2.5s; }
-.ob-frame.f3 { animation-delay: 5s; }
-
-@keyframes ob-frame {
-    0% { opacity: 0; }
-    4%, 30% { opacity: 1; }
-    34%, 100% { opacity: 0; }
+.sim-btn svg {
+    width: 16px;
+    height: 16px;
 }
 
-/* one-line captions; the one being shown lights up */
-.ob-steps {
-    list-style: none;
-    display: flex;
+.ob-demo[data-variant='chrome'] .sim-bar,
+.ob-demo[data-variant='ipad'] .sim-bar {
+    top: 8px;
+    bottom: auto;
+}
+
+.ob-demo[data-variant='chrome'] .sim-page,
+.ob-demo[data-variant='ipad'] .sim-page {
+    padding-top: 52px;
+}
+
+/* older Safari: address pill with a row of toolbar buttons under it, Share in the middle */
+.ob-demo[data-variant='ios18'] .sim-bar {
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 6px 8px 4px;
     flex-direction: column;
-    gap: 2px;
-    font-size: 21px;
+    gap: 4px;
+    background-color: #111111;
+}
+
+.ob-demo[data-variant='ios18'] .sim-url {
+    flex: none;
+    width: 100%;
+    height: 22px;
+    line-height: 22px;
+}
+
+.sim-tools {
+    width: 100%;
+    display: flex;
+    justify-content: space-around;
+    align-items: center;
+}
+
+.sim-tools i {
+    width: 14px;
+    height: 14px;
+    border-radius: 3px;
+}
+
+.sim-tools .sim-btn {
+    background: none;
+}
+
+/* the button to tap lights up on its step */
+.ob-demo[data-state='more'] .sim-btn,
+.ob-demo[data-variant]:not([data-variant='ios26'])[data-state='share'] .sim-btn {
+    background-color: #ffffff;
+    color: #000000;
+}
+
+.sim-row {
+    height: 26px;
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid #333333;
+    white-space: nowrap;
+}
+
+.sim-row i {
+    width: 60%;
+}
+
+.sim-row svg {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+}
+
+.sim-row.on {
+    color: #000000;
+    background-color: #ffffff;
+}
+
+/* Safari 26: the small menu that the three dots open */
+.sim-pop {
+    position: absolute;
+    right: 8px;
+    bottom: 42px;
+    width: 116px;
+    border-radius: 10px;
+    overflow: hidden;
+    background-color: #222222;
+    opacity: 0;
+    transform: scale(0.6);
+    transform-origin: bottom right;
+    transition: opacity 0.2s, transform 0.2s;
+}
+
+.ob-demo[data-state='share'] .sim-pop {
+    opacity: 1;
+    transform: none;
+}
+
+/* the share sheet slides up from the bottom */
+.sim-sheet,
+.sim-add {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 216px;
+    border-radius: 14px 14px 0 0;
+    background-color: #1c1c1c;
+    transform: translateY(102%);
+    transition: transform 0.35s ease-out;
+}
+
+.ob-demo[data-state='scroll'] .sim-sheet,
+.ob-demo[data-state='a2hs'] .sim-sheet,
+.ob-demo[data-state='add'] .sim-sheet,
+.ob-demo[data-state='add'] .sim-add {
+    transform: none;
+}
+
+.sim-head {
+    height: 30px;
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: #888888;
+    border-bottom: 1px solid #333333;
+}
+
+.sim-apps {
+    height: 46px;
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    border-bottom: 1px solid #333333;
+}
+
+.sim-apps i {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+}
+
+.sim-list {
+    height: 140px;
+    overflow: hidden;
+}
+
+/* "Add to Home Screen" starts below the fold; the scroll step brings it up */
+.ob-demo[data-state='scroll'] .sim-list-in {
+    animation: sim-scroll 1s ease-in-out 0.7s forwards;
+}
+
+.ob-demo[data-state='a2hs'] .sim-list-in,
+.ob-demo[data-state='add'] .sim-list-in {
+    transform: translateY(-78px);
+}
+
+@keyframes sim-scroll {
+    to { transform: translateY(-78px); }
+}
+
+.ob-demo[data-state='a2hs'] .sim-row.a2hs {
+    color: #000000;
+    background-color: #ffffff;
+}
+
+/* the last screen: Cancel / Add, the app, and on Safari 26 the web-app switch (on) */
+.sim-add-btn {
+    color: #bbbbbb;
+    padding: 2px 6px;
+    border-radius: 6px;
+}
+
+.ob-demo[data-state='add'] .sim-add-btn {
+    color: #000000;
+    background-color: #ffffff;
+}
+
+.sim-add-app {
+    padding: 14px 10px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: #ffffff;
+    border-bottom: 1px solid #333333;
+}
+
+.sim-switch-row {
+    padding: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: #ffffff;
+}
+
+.sim-switch {
+    width: 30px;
+    height: 18px;
+    border-radius: 9px;
+    background-color: #00ff00;
+    position: relative;
+}
+
+.sim-switch::after {
+    content: '';
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background-color: #ffffff;
+}
+
+/* the finger: a soft dot that moves to where the tap goes, with a ring for the tap */
+.sim-finger {
+    position: absolute;
+    left: 161px;
+    top: 251px;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background-color: rgba(255, 255, 255, 0.25);
+    border: 2px solid #ffffff;
+    pointer-events: none;
+    transition: left 0.35s ease-in-out, top 0.35s ease-in-out;
+}
+
+.sim-finger::after {
+    content: '';
+    position: absolute;
+    inset: -2px;
+    border-radius: 50%;
+    border: 2px solid #ffffff;
+    animation: sim-tap 0.95s ease-out infinite;
+}
+
+@keyframes sim-tap {
+    0% { transform: scale(1); opacity: 0.9; }
+    100% { transform: scale(2.1); opacity: 0; }
+}
+
+/* where the finger goes on each step (centre of the thing being tapped, minus 13px) */
+.ob-demo[data-variant='ios26'][data-state='share'] .sim-finger { left: 150px; top: 167px; }
+.ob-demo[data-variant='ios18'][data-state='share'] .sim-finger { left: 85px; top: 254px; }
+.ob-demo[data-variant='chrome'][data-state='share'] .sim-finger,
+.ob-demo[data-variant='ipad'][data-state='share'] .sim-finger { left: 161px; top: 9px; }
+.ob-demo[data-state='scroll'] .sim-finger { left: 85px; top: 236px; animation: sim-swipe 1s ease-in-out 0.7s forwards; }
+.ob-demo[data-state='scroll'] .sim-finger::after { animation: none; opacity: 0; }
+.ob-demo[data-state='a2hs'] .sim-finger { left: 140px; top: 224px; }
+.ob-demo[data-state='add'] .sim-finger { left: 162px; top: 72px; }
+
+@keyframes sim-swipe {
+    to { top: 158px; }
+}
+
+/* one caption at a time, in step with the phone; the dots show how far along */
+.ob-caption {
+    min-height: 30px;
+    font-size: 26px;
     letter-spacing: 1px;
-    text-align: left;
-    counter-reset: ob-step;
+    color: #ffffff;
+    display: flex;
+    align-items: center;
+    gap: 8px;
 }
 
-.ob-steps li {
-    counter-increment: ob-step;
-    color: #666666;
-    animation: ob-caption 7.5s infinite;
+.ob-caption .sim-more {
+    width: 30px;
+    height: 30px;
+    padding: 6px;
+    border-radius: 50%;
+    background-color: #333333;
 }
 
-.ob-steps li::before {
-    content: counter(ob-step) '  ';
-    white-space: pre;
+.ob-dots {
+    display: flex;
+    gap: 7px;
 }
 
-.ob-steps .s2 { animation-delay: 2.5s; }
-.ob-steps .s3 { animation-delay: 5s; }
+.ob-dots i {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background-color: #444444;
+}
 
-@keyframes ob-caption {
-    0% { color: #666666; }
-    4%, 30% { color: #ffffff; }
-    34%, 100% { color: #666666; }
+.ob-dots i.on {
+    background-color: #ffffff;
+}
+
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
 }
 
 /* the one instruction, centred, nothing else competing */
@@ -846,6 +1182,11 @@ body.ob-open {
     animation: ob-bounce 1s ease-in-out infinite;
 }
 
+.ob-arrow.bottom-right {              /* Safari 26: the three dots, bottom right */
+    justify-content: flex-end;
+    padding-right: 4px;
+}
+
 .ob-arrow.top {
     position: absolute;
     top: max(6px, env(safe-area-inset-top));
@@ -859,6 +1200,8 @@ body.ob-open {
 }
 
 @media (max-height: 700px) {
+    .sim { zoom: 0.8; }
+    .ob-caption { font-size: 23px; min-height: 26px; }
     .ob-title { font-size: 36px; }
     .ob-sub { font-size: 21px; }
     .ob-body { gap: 10px; }
@@ -1118,15 +1461,19 @@ body.ob-open {
     .flap.flip .flap-char,
     .modal-content,
     .ob-arrow svg,
-    .ob-frame,
-    .ob-steps li,
+    .sim-finger,
+    .sim-finger::after,
+    .sim-list-in,
     .wheel.roll .wheel-item > *,
     .dot-btn.flip .status-indicator {
         animation: none;
     }
 
-    /* no loop: show the first drawing and all three captions */
-    .ob-frame.f1 { opacity: 1; }
-    .ob-steps li { color: #ffffff; }
-
+    /* install demo: frames change instantly, nothing slides or pulses */
+    .sim-finger,
+    .sim-sheet,
+    .sim-add,
+    .sim-pop {
+        transition: none;
+    }
 }

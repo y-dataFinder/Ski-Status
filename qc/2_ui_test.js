@@ -733,6 +733,31 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     const UA_IPAD = 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
     const UA_INSTAGRAM = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 350.0.0';
     const UA_CHROME_IOS = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.0.0 Mobile/15E148 Safari/604.1';
+    // Safari 26 keeps "iPhone OS 18_6" in its name and says the real version in "Version/26.0"
+    const UA_IOS26 = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1';
+    const UA_IOS17 = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
+    const UA_IOS_NOVERSION = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Safari/604.1';
+    // What the drawn phone on the iPhone install card is showing right now.
+    const demo = (pg) => pg.evaluate(() => {
+        const d = document.querySelector('.ob-demo');
+        if (!d) return null;
+        const sim = d.querySelector('.sim').getBoundingClientRect();
+        const vis = (sel) => { const e = d.querySelector(sel); if (!e) return null; const r = e.getBoundingClientRect(); return r.top < sim.bottom - 4 && r.bottom > sim.top && Number(getComputedStyle(e).opacity) > 0.5; };
+        const a2 = d.querySelector('.sim-row.a2hs').getBoundingClientRect(), list = d.querySelector('.sim-list').getBoundingClientRect(), f = d.querySelector('.sim-finger').getBoundingClientRect();
+        const a = document.querySelector('#ob-arrow svg').getBoundingClientRect();
+        const over = (sel) => { const e = d.querySelector(sel); if (!e) return null; const r = e.getBoundingClientRect(), x = (f.left + f.right) / 2, y = (f.top + f.bottom) / 2; return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
+        return { variant: d.dataset.variant, state: d.dataset.state, caption: d.querySelector('.ob-caption').textContent.trim(), captionIcon: !!d.querySelector('.ob-caption .sim-more'),
+            dots: d.querySelectorAll('.ob-dots i').length, dotOn: [...d.querySelectorAll('.ob-dots i')].findIndex((x) => x.classList.contains('on')),
+            pop: vis('.sim-pop'), sheet: vis('.sim-sheet'), add: vis('.sim-add'), switchRow: d.querySelector('.sim-switch-row') ? d.querySelector('.sim-switch-row').textContent : null,
+            moreBtn: !!d.querySelector('.sim-btn .sim-more'), barTop: d.querySelector('.sim-bar').getBoundingClientRect().top - sim.top < 30, tools: !!d.querySelector('.sim-tools'),
+            a2hsInView: a2.top >= list.top - 1 && a2.bottom <= list.bottom + 1, a2hsLit: getComputedStyle(d.querySelector('.sim-row.a2hs')).backgroundColor === 'rgb(255, 255, 255)',
+            fingerOn: { btn: over('.sim-btn'), share: over('.sim-pop .sim-row.on'), a2hs: over('.sim-row.a2hs'), add: over('.sim-add-btn') },
+            next: !!d.querySelector('.ob-next'), tapAnim: getComputedStyle(d.querySelector('.sim-finger'), '::after').animationName, slide: getComputedStyle(d.querySelector('.sim-sheet')).transitionDuration,
+            arrow: { cls: document.getElementById('ob-arrow').className, right: innerWidth - a.right, left: a.left, top: a.top, bottom: innerHeight - a.bottom, mid: Math.abs((a.left + a.right) / 2 - innerWidth / 2) } };
+    });
+    const atState = async (pg, state, settle = 600) => { await pg.waitForFunction((st) => document.querySelector('.ob-demo').dataset.state === st, state, { timeout: 15000 }); await pg.waitForTimeout(settle); return demo(pg); };
+    // every state the loop passes through over `ms`, with its caption
+    const watchLoop = async (pg, ms) => { const out = []; for (let t = 0; t < ms; t += 100) { const d = await pg.evaluate(() => { const x = document.querySelector('.ob-demo'); return `${x.dataset.state}:${x.querySelector('.ob-caption').textContent.trim()}`; }); if (out[out.length - 1] !== d) out.push(d); await pg.waitForTimeout(100); } return out.join(' > '); };
     const UA_ANDROID = 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
     const SMALL = { viewport: { width: 375, height: 667 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true };   // small iPhone
     const PHONE2X = { ...PHONE, deviceScaleFactor: 2 };
@@ -788,23 +813,14 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         let k = await card(pg);
         check('iPhone Safari first visit: install flow takes over the whole screen before the board', k.open && k.covers && k.step === 'ios-install');
         check('no "N OF M" step counter anywhere on the card', !k.counter);
-        const loop = await pg.evaluate(() => {
-            const f = [...document.querySelectorAll('.ob-frame')], cs = f.map((x) => getComputedStyle(x));
-            return { frames: f.length, anim: cs.map((x) => x.animationName).join(), delays: cs.map((x) => x.animationDelay).join(), dur: cs[0].animationDuration, iter: cs[0].animationIterationCount,
-                share: !!f[0].querySelector('svg'), menu: f[1].textContent.includes('Add to Home Screen'), add: /Add$/.test(f[2].textContent.trim()),
-                captions: [...document.querySelectorAll('.ob-steps li')].map((l) => l.textContent).join('|'), capAnim: getComputedStyle(document.querySelector('.ob-steps li')).animationName };
-        });
-        check('one card with a looping drawing: Share -> Add to Home Screen -> Add', k.title === 'ADD TO HOME SCREEN' && loop.frames === 3 && loop.anim === 'ob-frame,ob-frame,ob-frame'
-            && loop.delays === '0s,2.5s,5s' && loop.dur === '7.5s' && loop.iter === 'infinite' && loop.share && loop.menu && loop.add, JSON.stringify(loop));
-        check('one-line captions for the three taps, lit in step with the drawing', loop.captions === 'Tap Share|Tap Add to Home Screen|Tap Add' && loop.capAnim === 'ob-caption'
-            && await pg.$$eval('.ob-steps li', (l) => l.every((x) => x.getBoundingClientRect().height < 30)));
-        await pg.waitForTimeout(1200);
-        const showing = () => pg.$$eval('.ob-frame', (f) => f.map((x) => Number(getComputedStyle(x).opacity) > 0.9));
-        const first = await showing();
-        await pg.waitForTimeout(2500);
-        const next = await showing();
-        check('the drawing really cycles: one frame at a time', first.join() === 'true,false,false' && next.join() === 'false,true,false', `${first} / ${next}`);
-        check('arrow points to the bottom toolbar on iPhone', k.arrow === 'ob-arrow bottom' && k.arrowAnim === 'ob-bounce' && /bottom/.test(k.sub), `${k.arrow} ${k.arrowAnim}`);
+        let d = await demo(pg);
+        check('Safari 18 UA gets the older-Safari drawing: Share in the middle of the bottom toolbar, no three dots, no web-app switch', k.title === 'ADD TO HOME SCREEN' && d.variant === 'ios18'
+            && d.tools && !d.moreBtn && !d.barTop && d.switchRow === null && d.dots === 4, JSON.stringify(d));
+        check('it starts on "Tap Share" with the finger on the Share button', d.state === 'share' && d.caption === 'Tap Share' && d.fingerOn.btn && d.tapAnim === 'sim-tap' && d.dotOn === 0);
+        check('the real arrow bounces at the bottom centre, where Share sits in older Safari', d.arrow.cls === 'ob-arrow bottom' && k.arrowAnim === 'ob-bounce' && d.arrow.mid < 30 && d.arrow.bottom < 60, JSON.stringify(d.arrow));
+        const seq18 = await watchLoop(pg, 8600);
+        check('the drawing loops through the steps with one caption each, in step', seq18.includes('share:Tap Share > scroll:Scroll down > a2hs:Add to Home Screen > add:Tap Add > share:Tap Share'), seq18);
+        check('no leftover text instructions above the drawing (the drawing and the arrow say it)', !k.sub);
         check('"Already installed? Open SKISTATUS from your home screen." on the card', k.note.includes('Already installed? Open SKISTATUS from your home screen.'));
         check('one "I DID IT" button; sign-in is not offered in the browser tab', k.primary === 'I DID IT' && !k.primaryDisabled && !k.googleOffered);
         check('only exit is a quiet "Just look at the board"', k.exit === 'Just look at the board' && !k.back
@@ -848,7 +864,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         await pg.waitForSelector('#onboard:not([hidden])');
         await pg.evaluate(() => document.fonts.ready);
         check('fits 390x844', (await card(pg)).fits);
-        await pg.waitForTimeout(3200);          // second frame (Add to Home Screen) showing
+        await atState(pg, 'a2hs');
         await shot(pg, '19_ios_install_card.png');
         await c.close();
     }
@@ -856,23 +872,117 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         const { c, pg } = await newPage({ ...SMALL, userAgent: UA_IPHONE, reducedMotion: 'reduce' });
         await pg.waitForSelector('#onboard:not([hidden])');
         const k = await card(pg);
-        const still = await pg.evaluate(() => ({ frames: [...document.querySelectorAll('.ob-frame')].map((x) => getComputedStyle(x).animationName + getComputedStyle(x).opacity).join(),
-            caps: [...document.querySelectorAll('.ob-steps li')].map((x) => getComputedStyle(x).color).join('|') }));
-        check('prefers-reduced-motion: arrow shown but not animated; drawing does not loop, all three captions readable', k.arrow === 'ob-arrow bottom' && k.arrowAnim === 'none'
-            && still.frames === 'none1,none0,none0' && still.caps === 'rgb(255, 255, 255)|rgb(255, 255, 255)|rgb(255, 255, 255)' && k.fits, JSON.stringify(still));
+        const d0 = await demo(pg);
+        await pg.waitForTimeout(4500);
+        const d1 = await demo(pg);
+        check('prefers-reduced-motion: arrow shown but not bouncing; the drawing does not loop (still on step 1 after 4.5s)', k.arrow === 'ob-arrow bottom' && k.arrowAnim === 'none'
+            && d0.state === 'share' && d1.state === 'share' && d1.caption === 'Tap Share' && d1.tapAnim === 'none' && d1.slide === '0s', JSON.stringify(d1));
+        check('prefers-reduced-motion: a "Next step" button shows the other frames by hand; fits a small iPhone', d1.next && k.fits && (await obTargets(pg)).length === 0);
+        await pg.click('.ob-next');
+        const d2 = await demo(pg);
+        await pg.click('.ob-next'); await pg.click('.ob-next');
+        const d4 = await demo(pg);
+        await pg.click('.ob-next');
+        check('Next step: static frames in order, then back to the first', d2.state === 'scroll' && d2.sheet && d4.state === 'add' && d4.add && d4.caption === 'Tap Add' && (await demo(pg)).state === 'share', JSON.stringify([d2.state, d4.state]));
         await c.close();
     }
     {
         const { c, pg } = await newPage({ viewport: { width: 820, height: 1180 }, deviceScaleFactor: 1, hasTouch: true, userAgent: UA_IPAD });
         await pg.waitForSelector('#onboard:not([hidden])');
         const k = await card(pg);
-        check('iPad: arrow points to the top toolbar', k.step === 'ios-install' && k.arrow === 'ob-arrow top' && /top/.test(k.sub)
+        check('iPad: Share drawn in the top bar, arrow points to the top right', k.step === 'ios-install' && k.arrow === 'ob-arrow top' && (await demo(pg)).variant === 'ipad' && (await demo(pg)).barTop
             && await pg.$eval('#ob-arrow', (a) => a.getBoundingClientRect().top < 60 && a.getBoundingClientRect().right > innerWidth - 80));
         await c.close();
     }
 
-    // ---- 10b. iPhone, in-app browser / another browser -> "Open this in Safari"
-    for (const [what, ua] of [['in-app browser (Instagram)', UA_INSTAGRAM], ['Chrome on iPhone', UA_CHROME_IOS]]) {
+    // ---- 10a-2. The right drawing for each iPhone browser
+    {   // Safari 26 (current): Share is behind the three dots, bottom right
+        const { c, pg, errs } = await newPage({ ...PHONE2X, userAgent: UA_IOS26 });
+        await pg.waitForSelector('#onboard:not([hidden])');
+        await pg.evaluate(() => document.fonts.ready);
+        let d = await atState(pg, 'more');
+        check('Safari 26 UA (Version/26, "iPhone OS 18_6") gets the three-dots drawing: 5 steps', d.variant === 'ios26' && d.moreBtn && !d.tools && !d.barTop && d.dots === 5, JSON.stringify(d));
+        check('Safari 26 step 1: "Tap (three dots)", finger pulsing on the dots at the bottom right of the drawn phone', d.caption === 'Tap' && d.captionIcon && d.fingerOn.btn && d.tapAnim === 'sim-tap' && d.dotOn === 0);
+        check('Safari 26: the real arrow bounces at the bottom RIGHT corner of the screen', d.arrow.cls === 'ob-arrow bottom-right' && d.arrow.right < 40 && d.arrow.bottom < 60 && (await card(pg)).arrowAnim === 'ob-bounce', JSON.stringify(d.arrow));
+        const k = await card(pg);
+        check('Safari 26: note for the other tab layouts, plus "Already installed?"; fits 390x844; one I DID IT', k.note.includes('No three dots? Tap Share instead.') && k.note.includes('Already installed?') && k.fits && k.primary === 'I DID IT');
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '30_ios26_frame_1_tap_dots.png') });
+        d = await atState(pg, 'share');
+        check('Safari 26 step 2: a small menu pops up, finger on Share', d.caption === 'Tap Share' && d.pop && d.fingerOn.share && !d.sheet && d.dotOn === 1, JSON.stringify(d.fingerOn));
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '30_ios26_frame_2_tap_share.png') });
+        d = await atState(pg, 'scroll', 400);
+        check('step 3: the share sheet has slid up; Add to Home Screen is still below the fold', d.caption === 'Scroll down' && d.sheet && !d.pop && !d.a2hsInView && d.tapAnim === 'none');
+        await pg.waitForTimeout(700);
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '30_ios26_frame_3_scroll.png') });
+        await pg.waitForTimeout(500);
+        check('step 3: the finger swipes up and the list scrolls', (await demo(pg)).state === 'scroll' && await pg.evaluate(() => new DOMMatrix(getComputedStyle(document.querySelector('.sim-list-in')).transform).m42 < -40));
+        d = await atState(pg, 'a2hs');
+        check('step 4: "Add to Home Screen" is in view, lit, with the finger on it', d.caption === 'Add to Home Screen' && d.a2hsInView && d.a2hsLit && d.fingerOn.a2hs && d.dotOn === 3, JSON.stringify(d.fingerOn));
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '30_ios26_frame_4_add_to_home_screen.png') });
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '27_ios26_install.png') });
+        d = await atState(pg, 'add');
+        check('step 5: the Add screen, finger on Add (top right), "Open as Web App" switch shown ON', d.caption === 'Tap Add' && d.add && d.fingerOn.add && d.switchRow === 'Open as Web App'
+            && await pg.$eval('.sim-switch', (x) => getComputedStyle(x).backgroundColor === 'rgb(0, 255, 0)'), JSON.stringify(d.fingerOn));
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '30_ios26_frame_5_tap_add.png') });
+        d = await atState(pg, 'more');
+        check('then it loops back to step 1', d.state === 'more' && d.dotOn === 0 && !d.add && !d.sheet);
+        check('the drawing is HTML/CSS only (no screenshots of Apple UI): the only image is our own icon', await pg.$$eval('.ob-demo img', (im) => im.length === 1 && im[0].getAttribute('src') === 'icons/icon-192.png'));
+        await pg.click('#ob-primary');
+        check('I DID IT stops the loop and moves on', (await card(pg)).step === 'ios-open' && (await demo(pg)) === null);
+        check('Safari 26: no console errors', errs.length === 0, errs.join(' | '));
+        await c.close();
+    }
+    {   // small iPhone, Safari 26
+        const { c, pg } = await newPage({ ...SMALL, userAgent: UA_IOS26 });
+        await pg.waitForSelector('#onboard:not([hidden])');
+        check('Safari 26 card fits a small iPhone (375x667) without scrolling; tap targets >= 44px', (await card(pg)).fits && (await obTargets(pg)).length === 0);
+        await c.close();
+    }
+    {   // iOS 17 Safari: Share in the middle of the bottom toolbar
+        const { c, pg } = await newPage({ ...PHONE2X, userAgent: UA_IOS17 });
+        await pg.waitForSelector('#onboard:not([hidden])');
+        await pg.evaluate(() => document.fonts.ready);
+        const d = await atState(pg, 'share');
+        check('iOS 17 UA gets the older-Safari drawing: starts at "Tap Share", 4 steps, no three dots, no switch, arrow bottom centre', d.variant === 'ios18' && d.caption === 'Tap Share' && d.dots === 4
+            && !d.moreBtn && d.tools && d.switchRow === null && d.fingerOn.btn && d.arrow.cls === 'ob-arrow bottom' && d.arrow.mid < 30 && !(await card(pg)).note.includes('three dots'), JSON.stringify(d));
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '28_ios18_install.png') });
+        await c.close();
+    }
+    {   // version unreadable: assume the current Safari
+        const { c, pg } = await newPage({ ...PHONE2X, userAgent: UA_IOS_NOVERSION });
+        await pg.waitForSelector('#onboard:not([hidden])');
+        check('iPhone Safari with no readable version defaults to the Safari 26 drawing', (await demo(pg)).variant === 'ios26');
+        await c.close();
+    }
+    {   // Chrome on iPhone: Share at the top right, in the address bar
+        const { c, pg, errs } = await newPage({ ...PHONE2X, userAgent: UA_CHROME_IOS });
+        await pg.waitForSelector('#onboard:not([hidden])');
+        await pg.evaluate(() => document.fonts.ready);
+        const d = await atState(pg, 'share');
+        const k = await card(pg);
+        check('Chrome on iPhone gets its own install card (not "Open in Safari"): Share drawn at the top right', k.step === 'ios-install' && d.variant === 'chrome' && d.barTop && !d.moreBtn && d.fingerOn.btn
+            && d.caption === 'Tap Share' && d.dots === 4 && d.switchRow === null, JSON.stringify(d));
+        check('Chrome on iPhone: the real arrow bounces at the top right; no sign-in offered in the tab; fits', d.arrow.cls === 'ob-arrow top' && d.arrow.right < 60 && d.arrow.top < 60 && !k.googleOffered && k.fits, JSON.stringify(d.arrow));
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '29_chrome_ios_install.png') });
+        check('Chrome on iPhone: no console errors', errs.length === 0, errs.join(' | '));
+        await c.close();
+    }
+    {   // reduced motion on Safari 26
+        const { c, pg } = await newPage({ ...PHONE2X, userAgent: UA_IOS26, reducedMotion: 'reduce' });
+        await pg.waitForSelector('#onboard:not([hidden])');
+        await pg.evaluate(() => document.fonts.ready);
+        await pg.waitForTimeout(4500);
+        const d = await demo(pg);
+        check('Safari 26 + reduced motion: static first frame (three dots) with the arrow, no loop, nothing pulsing', d.variant === 'ios26' && d.state === 'more' && d.tapAnim === 'none' && d.next
+            && d.arrow.cls === 'ob-arrow bottom-right' && (await card(pg)).arrowAnim === 'none' && (await card(pg)).fits, JSON.stringify(d));
+        await pg.click('.ob-next');
+        check('Safari 26 + reduced motion: Next step shows the Share menu frame at once', (await demo(pg)).state === 'share' && (await demo(pg)).pop);
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '31_ios26_reduced_motion.png') });
+        await c.close();
+    }
+
+    // ---- 10b. iPhone, in-app browser -> "Open this in Safari"
+    for (const [what, ua] of [['in-app browser (Instagram)', UA_INSTAGRAM]]) {
         const { c, pg, errs } = await newPage({ ...PHONE2X, userAgent: ua, permissions: ['clipboard-read', 'clipboard-write'] });
         await pg.waitForSelector('#onboard:not([hidden])');
         await pg.evaluate(() => document.fonts.ready);
