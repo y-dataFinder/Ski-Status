@@ -650,27 +650,28 @@ body.ob-open {
     text-align: left;
 }
 
-/* (the pitch may wrap to two lines on a narrow phone) */
 .ob-pitch {
     text-wrap: balance;
-    font-size: 23px;
+    font-size: 18px;                    /* a small second line; the tagline and the board carry it */
     letter-spacing: 1px;
-    color: #ffffff;
+    color: #999999;
 }
 
 /* HOW screen (iPhone). One instruction dominates: step 1, huge. Nothing in it looks or
    behaves like a button, so nothing invites a tap on the page itself. */
 .ob-how {
+    width: 100%;
     display: flex;
     flex-direction: column;
-    align-items: center;
-    gap: 18px;
+    align-items: flex-start;            /* left-aligned: the right-hand side is the arrow's */
+    gap: 6px;
+    text-align: left;
     pointer-events: none;
     cursor: default;
 }
 
 .ob-step1 {
-    font-size: 42px;
+    font-size: 36px;
     letter-spacing: 2px;
     line-height: 1.15;
     color: #ffffff;
@@ -678,7 +679,36 @@ body.ob-open {
 }
 
 .ob-step1.share {                    /* longer wording: smaller, so it stays on one line */
-    font-size: 34px;
+    font-size: 30px;
+}
+
+.ob-step1-n {
+    color: #aaaaaa;
+}
+
+/* the small arrow after "below" / "up top" */
+.ob-way {
+    width: 0.55em;
+    height: 0.75em;
+    vertical-align: -0.08em;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 3.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.ob-way.up {
+    transform: rotate(180deg);
+}
+
+/* "then": the later steps are plainly for later, dim and small, not a menu */
+.ob-then {
+    margin-top: 14px;
+    font-size: 15px;
+    letter-spacing: 2px;
+    color: #ffffff;
+    opacity: 0.45;
 }
 
 /* Safari's own three-dots button: a filled dark-grey circle with white dots */
@@ -686,11 +716,11 @@ body.ob-open {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 48px;
-    height: 48px;
+    width: 44px;
+    height: 44px;
     border-radius: 50%;
     background-color: #3a3a3c;
-    vertical-align: -6px;
+    vertical-align: -7px;
 }
 
 .ob-safari-dots svg {
@@ -700,8 +730,8 @@ body.ob-open {
 
 /* the Share glyph as it sits in the browser's bar: bare, no box */
 .ob-share-glyph svg {
-    width: 36px;
-    height: 36px;
+    width: 32px;
+    height: 32px;
     vertical-align: -5px;
 }
 
@@ -709,11 +739,12 @@ body.ob-open {
     list-style: none;
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    font-size: 22px;
+    gap: 4px;
+    font-size: 19px;
     letter-spacing: 1px;
     text-align: left;
-    color: #bbbbbb;
+    color: #ffffff;
+    opacity: 0.45;
 }
 
 .ob-steps li {
@@ -730,7 +761,6 @@ body.ob-open {
 
 .ob-step-n {
     width: 14px;
-    color: #777777;
 }
 
 /* The big arrow from step 1 to the real button on the person's screen. The line stretches
@@ -810,6 +840,7 @@ body.ob-open {
 
 /* On this screen the title is only a quiet label; the instruction is the headline. */
 .onboard[data-step='ios-install'] .ob-title {
+    align-self: flex-start;
     font-size: 18px;
     letter-spacing: 2px;
     color: #777777;
@@ -1051,7 +1082,6 @@ body.ob-open {
 }
 
 @media (max-height: 700px) {
-    .ob-step1:not(.share) { font-size: 40px; }
     .ob-point.bottom { height: 110px; }
     .onboard[data-step='ios-install']:has(.ob-point.bottom) .ob-actions { padding-bottom: 120px; }
     .ob-title { font-size: 36px; }

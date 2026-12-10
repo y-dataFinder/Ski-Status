@@ -40,7 +40,7 @@ const SUGGEST_STEP = 15;                    // the faded suggestion is the next 
 // Shown in the settings sheet so it is easy to tell which version a phone is running.
 // Bump it (date + a letter) whenever the app's files change; qc/2_ui_test.js checks it
 // is not older than the last commit.
-const BUILD = '2026-12-10e';
+const BUILD = '2026-12-10f';
 // Words of letters / digits / . ' - separated by single spaces (same pattern as the rules).
 const NAME_RE = /^[A-Za-z0-9.'-]+( [A-Za-z0-9.'-]+)*$/;
 const BOARD_KEY = 'skistatus.board';           // last-seen board, painted first on the next launch
@@ -1244,7 +1244,7 @@ function buildWhy() {
     }
     const pitch = document.createElement('p');
     pitch.className = 'ob-pitch';
-    pitch.textContent = "Know who's on the hill without texting.";
+    pitch.textContent = 'Tap your dot to tell your crew.';
     wrap.append(board, pitch);
     return wrap;
 }
@@ -1254,14 +1254,16 @@ function buildWhy() {
 // and nothing here reacts to a tap. A thick arrow runs from step 1 to the real button.
 function buildHow(variant) {
     const { point, where, more } = IOS_HOW[variant];
-    const first = more
+    // a small arrow in the line itself, so "below" / "up top" points at the browser's bar
+    const way = `<svg class="ob-way${point === 'top-right' ? ' up' : ''}" viewBox="0 0 24 32" aria-hidden="true"><path d="M12 3V28M3 19l9 10 9-10"/></svg>`;
+    const first = `<span class="ob-step1-n">1</span> ` + (more
         ? `Tap <span class="ob-safari-dots">${ICON_MORE}</span><span class="sr-only">the three dots</span> ${where}`
-        : `Tap Share <span class="ob-share-glyph">${ICON_SHARE}</span> ${where}`;
+        : `Tap Share <span class="ob-share-glyph">${ICON_SHARE}</span> ${where}`) + ` ${way}`;
     const later = [...(more ? [`${ICON_SHARE}Share`] : []), `${ICON_ADD}Add to Home Screen`];
     const wrap = document.createElement('div');
     wrap.className = 'ob-how';
     wrap.innerHTML = `<p class="ob-step1${more ? '' : ' share'}"><span class="ob-step1-text">${first}</span></p>`
-        + `<ol class="ob-steps" start="2">${later.map((text, i) => `<li><span class="ob-step-n">${i + 2}</span>${text}</li>`).join('')}</ol>`
+        + `<p class="ob-then">then</p><ol class="ob-steps" start="2">${later.map((text, i) => `<li><span class="ob-step-n">${i + 2}</span>${text}</li>`).join('')}</ol>`
         + `<div class="ob-point ${point}" aria-hidden="true">`
         + `<svg class="ob-point-line" viewBox="0 0 100 100" preserveAspectRatio="none"><path vector-effect="non-scaling-stroke" d="${
             point === 'bottom' ? 'M50 0V100' : point === 'top-right' ? 'M0 100C0 45 100 55 100 0' : 'M0 0C100 0 100 20 100 100'}"/></svg>`
@@ -1318,7 +1320,7 @@ function renderOnboard() {
     switch (step) {
         case 'why':
             // First screen everywhere the app is not installed yet: what it is, in one look.
-            setCard({ step, title: 'SKISTATUS', sub: "See who's skiing today.", visual: buildWhy(),
+            setCard({ step, title: 'SKISTATUS', sub: "See who's on the hill, and when.", visual: buildWhy(),
                 primary: 'ADD TO HOME SCREEN', action: whyNext,
                 exit: SITUATION === 'desktop' ? 'Use it here anyway' : 'Just look at the board' });
             break;
@@ -1461,7 +1463,7 @@ async function copyText(text) {
 
 // Invite (bottom-left corner): the phone's own share sheet where there is one, otherwise
 // the link is copied. Cancelling the share sheet is not a failure, so nothing is copied then.
-const SHARE = { title: 'SKISTATUS', text: "Who's skiing today?", url: 'https://y-datafinder.github.io/Ski-Status/' };
+const SHARE = { title: 'SKISTATUS', text: "See who's on the hill, and when.", url: 'https://y-datafinder.github.io/Ski-Status/' };
 const inviteBtn = $('invite-btn');
 let inviteTimer = null;
 inviteBtn.addEventListener('click', async () => {

@@ -76,9 +76,9 @@ is heading up later (and when).
 - **Installable (PWA).** `manifest.webmanifest` + `sw.js`.
 - **Guided install and setup.** On a first visit a full-screen card opens, chosen from
   where the page is running. There are no step counters.
-  - Not installed yet (iPhone, Android, desktop): first a WHY screen. "See who's
-    skiing today.", a three-row made-up sample board (dashed frame, EXAMPLE tag, names
-    ALEX / SAM / JO) whose tiles flip once, "Know who's on the hill without texting.", and one
+  - Not installed yet (iPhone, Android, desktop): first a WHY screen. "See who's on
+    the hill, and when.", a three-row made-up sample board (dashed frame, EXAMPLE tag, names
+    ALEX / SAM / JO) whose tiles flip once, a small "Tap your dot to tell your crew.", and one
     button, ADD TO HOME SCREEN. On Android that button is Chrome's real install prompt
     when Chrome offers one; otherwise it moves on to the install card.
   - iPhone/iPad, HOW screen: one instruction dominates. Step 1 is written huge in the
@@ -89,12 +89,15 @@ is heading up later (and when).
     two quiet links low down: "Added it? Open SKISTATUS from your home screen" and
     "Just look at the board". The card is chosen from the browser's name
     (`IOS_VARIANT`):
-    - Safari 26 and newer, or version unreadable: "Tap (three dots) below", then
-      2 Share, 3 Add to Home Screen; arrow to the bottom right corner.
-    - Safari 18 and older: "Tap Share below", then 2 Add to Home Screen; arrow
+    - Safari 26 and newer, or version unreadable: "1 Tap (three dots) below" with a
+      small down arrow, then 2 Share, 3 Add to Home Screen; big arrow to the bottom
+      right corner.
+    - Safari 18 and older: "1 Tap Share below", then 2 Add to Home Screen; big arrow
       straight down to the bottom centre.
-    - Chrome on iPhone, and iPad Safari: "Tap Share up top", then 2 Add to Home
-      Screen; arrow to the top right corner.
+    - Chrome on iPhone, and iPad Safari: "1 Tap Share up top" with a small up arrow,
+      then 2 Add to Home Screen; big arrow to the top right corner.
+    The later steps sit under a small "then" label, dimmed to 45%, so they read as
+    later and not as a menu to tap.
     Under reduced motion the arrow does not bounce. (A usability pass on the earlier
     icon-row version found the icons read as buttons and "I DID IT" drew the first
     tap, hence no big button here.)
@@ -191,7 +194,7 @@ Both scripts run only against the emulators and reset the emulator data when the
 
 ```bash
 node qc/1_rules_test.mjs                 # 82 rules checks, no dependencies
-node qc/2_ui_test.js [screenshot-dir]    # 298 browser checks, needs the playwright package
+node qc/2_ui_test.js [screenshot-dir]    # 304 browser checks, needs the playwright package
                                          # and its full Chromium (npx playwright install chromium)
 ```
 
