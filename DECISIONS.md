@@ -51,3 +51,5 @@
 2026-12-10 | CLAUDE | discoverability | Dropped dot pulse (daily flip demo + TAP TO SET cover it); shipped a028c9c with build label 'Build 2026-12-10a' in the … sheet | builder's call, accepted | app.js
 2026-12-10 | BEN | backcountry | BC stays on across status changes for the rest of that Jackson day; starts off each new day (replaces 'off on every status change') | Ben's preference | app.js
 2026-12-10 | BEN | sharing | Tiny low-key Invite/share control in the bottom-left of the board: phone share sheet, copy-link fallback | easy spreading without leaving the app | app.js
+2026-12-10 | BEN | ios-onboarding | iOS install card becomes an animated popup showing where to tap and scroll in Safari (Wispr-style, one step at a time) | Make iPhone install as easy as possible | app.js
+2026-12-10 | BEN | ios-onboarding | Signed off Build 2026-12-10c (animated iOS install popup, Chrome-on-iPhone gets install card) for push after independent check | Wants friend to test | app.js
