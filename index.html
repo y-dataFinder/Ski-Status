@@ -46,31 +46,8 @@
 
         <div class="reset-notice">*Statuses clear daily*</div>
 
-        <!-- Your own row, pinned above the board, with one-tap status buttons under it -->
-        <div class="me-block">
-            <div id="me-slot" class="me-slot"></div>
-            <div id="me-controls" class="me-controls" hidden>
-                <div class="quick-status" role="group" aria-label="Set your status">
-                    <button type="button" class="status-btn" data-status="skiing"><span class="status-indicator skiing"></span>Skiing</button>
-                    <button type="button" class="status-btn" data-status="working"><span class="status-indicator working"></span>Working</button>
-                    <button type="button" class="status-btn" data-status="later"><span class="status-indicator later"></span>Later</button>
-                </div>
-                <!-- 24-hour scroll wheels, opened by tapping your saved time. Deliberately not
-                     <input type=time>: iPhones render that as 12-hour. -->
-                <div id="later-picker" class="later-picker" hidden>
-                    <div class="time-picker" id="time-picker">
-                        <!-- app.js fills in the rows (hours 06-18, minutes 00/15/30/45) -->
-                        <div class="wheel" id="wheel-hour" role="listbox" tabindex="0" aria-label="Hour (24-hour)"></div>
-                        <div class="tp-colon" aria-hidden="true">:</div>
-                        <div class="wheel" id="wheel-minute" role="listbox" tabindex="0" aria-label="Minute"></div>
-                    </div>
-                    <label class="checkbox-option" for="no-time-checkbox">
-                        <input type="checkbox" id="no-time-checkbox">
-                        <span>No set time</span>
-                    </label>
-                </div>
-            </div>
-        </div>
+        <!-- Your own row, pinned above the board. Tap its dot to change status; app.js builds it. -->
+        <div id="me-slot" class="me-slot"></div>
 
         <div id="board-message" class="empty-state">Loading...</div>
         <div class="board-columns">

@@ -42,6 +42,9 @@ const BOARD_KEY = 'skistatus.board';           // last-seen board, painted first
 const PROFILE_KEY = 'skistatus.profile';       // own board name, so the row shows before the network answers
 const WHEEL_HINT_KEY = 'skistatus.wheelHint';  // how many times the "these scroll" nudge has played
 const WHEEL_HINT_TIMES = 3;
+const DOT_HINT_KEY = 'skistatus.dotHint';      // how many times the "tap me" pulse on your dot has shown
+const DOT_HINT_TIMES = 3;
+const SAVE_DELAY_MS = 800;                     // tapping through statuses saves once, after the last tap
 const ONBOARD_KEY = 'skistatus.onboard';       // guided install/setup: where the person got to
 
 // ---------------------------------------------------------------------------
@@ -114,9 +117,9 @@ let obCopied = false;
 let installPrompt = null;       // Android Chrome's saved "beforeinstallprompt" event
 let androidWaited = false;      // true once we've given that event a few seconds to arrive
 
-// One-tap status state
-let laterOpen = false;          // are the time wheels showing?
-let ghostOn = false;            // offer the faded "@ 13:30" suggestion (only after tapping Later)
+// Own-row state
+let timeIsSet = false;          // false = the time on the row is only a faded suggestion
+let timeDirty = false;          // the person moved the digits and it has not been saved yet
 let tpHour = HOUR_MIN;
 let tpMinute = 0;
 
@@ -288,27 +291,82 @@ function userCard(uid, entry, signatures) {
     return card;
 }
 
-// The small backcountry switch on your own row (off again whenever a status is picked).
-function backcountryToggle(mine) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.id = 'bc-toggle';
-    btn.className = mine.backcountry ? 'bc-toggle on' : 'bc-toggle';
-    btn.setAttribute('aria-pressed', String(Boolean(mine.backcountry)));
-    btn.setAttribute('aria-label', 'Backcountry gear');
-    const ring = document.createElement('span');
-    ring.className = 'bc-ring';
-    btn.append(ring, 'BC');
-    btn.addEventListener('click', () => writeStatus(mine.status, mine.laterTime || null, !mine.backcountry));
-    return btn;
-}
+// ---- Your own row -------------------------------------------------------------------
+// Built once and updated in place (the scrollable time digits would lose their position
+// if the row were rebuilt on every render).
+//   [dot] name [BC]            ... 5m ago
+//   [dot] name [BC]  LATER @ 13:30 x        (digits scroll; faded = a suggestion, not saved)
 
-function renderMe(mine, signatures) {
-    meSlot.replaceChildren();
+const mineCard = document.createElement('div');
+mineCard.id = 'me-card';
+mineCard.className = 'user-card me-card mine';
+
+const dotBtn = document.createElement('button');        // tap to cycle the status
+dotBtn.type = 'button';
+dotBtn.id = 'status-dot';
+dotBtn.className = 'dot-btn';
+const dot = document.createElement('span');
+dotBtn.append(dot);
+
+const mineName = document.createElement('span');
+mineName.className = 'user-name';
+
+const bcBtn = document.createElement('button');         // small backcountry switch
+bcBtn.type = 'button';
+bcBtn.id = 'bc-toggle';
+bcBtn.setAttribute('aria-label', 'Backcountry gear');
+const bcRing = document.createElement('span');
+bcRing.className = 'bc-ring';
+bcBtn.append(bcRing, 'BC');
+
+const mineHint = document.createElement('span');
+mineHint.className = 'me-hint';
+mineHint.textContent = 'TAP THE DOT';
+const mineAgo = document.createElement('span');
+mineAgo.className = 'last-updated';
+
+// LATER @ HH:MM, where HH and MM are one-row scroll wheels.
+const timeInline = document.createElement('span');
+timeInline.id = 'time-inline';
+timeInline.className = 'time-inline';
+timeInline.hidden = true;
+const laterWord = flap('LATER', false);
+laterWord.classList.add('later-word');
+const atSign = flap('@', false);
+const makeWheelEl = (id, label) => {
+    const el = document.createElement('div');
+    el.id = id;
+    el.className = 'wheel inline';
+    el.setAttribute('role', 'listbox');
+    el.setAttribute('aria-label', label);
+    el.tabIndex = 0;
+    return el;
+};
+const hourEl = makeWheelEl('wheel-hour', 'Hour (24-hour). Scroll to change');
+const minuteEl = makeWheelEl('wheel-minute', 'Minute. Scroll to change');
+const colon = document.createElement('span');
+colon.className = 'tp-colon';
+colon.setAttribute('aria-hidden', 'true');
+colon.textContent = ':';
+const clearBtn = document.createElement('button');
+clearBtn.type = 'button';
+clearBtn.id = 'time-clear';
+clearBtn.className = 'time-clear';
+clearBtn.setAttribute('aria-label', 'Remove the time');
+clearBtn.textContent = 'x';
+timeInline.append(laterWord, atSign, hourEl, colon, minuteEl, clearBtn);
+
+mineCard.append(dotBtn, mineName, bcBtn, mineHint, mineAgo, timeInline);
+
+const STATUS_WORD = { skiing: 'Skiing', working: 'Working', later: 'Later' };
+let dotFlip = false;            // play the flip on the next render (a tap just changed the status)
+let dotPulse = false;           // "tap me" pulse showing
+let dotPulseTried = false;
+
+function renderMe(mine) {
     // Until sign-in state is known, assume the person from last time is still signed in.
     const myUid = user ? user.uid : (!authReady && cachedProfile ? cachedProfile.uid : null);
     const mineProfile = user ? profile : (!authReady ? cachedProfile : null);
-    if (!authReady && !myUid) return;
 
     const cta = (text, onClick, error = false) => {
         const card = document.createElement('button');
@@ -317,65 +375,52 @@ function renderMe(mine, signatures) {
         card.className = error ? 'user-card me-card cta error' : 'user-card me-card cta';
         card.textContent = text;
         card.addEventListener('click', onClick);
-        meSlot.appendChild(card);
+        meSlot.replaceChildren(card);
     };
 
     if (!myUid) {
+        if (!authReady) meSlot.replaceChildren();
         // In a phone browser, posting starts with installing (sign-in lives in the app).
-        cta('SIGN IN TO POST', ON_PHONE_BROWSER ? openOnboard : openAuthSheet);
-    } else if (profileError && !mineProfile) {
-        cta("CAN'T LOAD YOUR PROFILE - TAP TO RETRY", () => watchProfile(), true);
-    } else if (!mineProfile) {
-        if (profileLoaded) cta('PICK A BOARD NAME', openNameSheet);
-    } else {
-        const card = document.createElement('div');
-        card.id = 'me-card';
-        card.className = 'user-card me-card mine';
-        const name = document.createElement('span');
-        name.className = 'user-name';
-        name.textContent = mineProfile.name;
-        card.append(indicator(mine), name);
-        if (!mine) {
-            const hint = document.createElement('span');
-            hint.className = 'me-hint';
-            hint.textContent = 'NOT SET';
-            card.append(hint);
-        } else {
-            card.append(backcountryToggle(mine));
-            if (mine.status !== 'later') {
-                card.append(statusDetail(myUid, mine, signatures));
-            } else if (mine.laterTime) {
-                // The saved time is a button: tapping it opens the wheels to change it.
-                const adjust = document.createElement('button');
-                adjust.type = 'button';
-                adjust.id = 'time-adjust';
-                adjust.className = 'time-btn';
-                adjust.setAttribute('aria-label', `Later at ${mine.laterTime}. Change the time`);
-                adjust.setAttribute('aria-expanded', String(laterOpen));
-                adjust.append(statusDetail(myUid, mine, signatures));
-                adjust.addEventListener('click', () => { laterOpen = !laterOpen; render(); });
-                card.append(adjust);
-            } else if (ghostOn) {
-                // A faded suggestion, like ghost text: nothing is saved unless it is tapped.
-                const { hour, minute } = defaultLaterTime();
-                const suggestion = `${pad2(hour)}:${pad2(minute)}`;
-                const ghost = document.createElement('button');
-                ghost.type = 'button';
-                ghost.id = 'ghost-time';
-                ghost.className = 'time-btn ghost';
-                ghost.dataset.time = suggestion;
-                ghost.setAttribute('aria-label', `Add a time: ${suggestion}`);
-                ghost.append(flap(`@ ${suggestion}`, false));
-                ghost.addEventListener('click', () => { ghostOn = false; writeStatus('later', suggestion, Boolean(mine.backcountry)); });
-                // LATER and its suggestion stay together (and wrap together on a narrow screen).
-                const group = document.createElement('span');
-                group.className = 'later-group';
-                group.append(flap('LATER', false), ghost);
-                card.append(group);
-            }
-        }
-        meSlot.appendChild(card);
+        else cta('SIGN IN TO POST', ON_PHONE_BROWSER ? openOnboard : openAuthSheet);
+        return;
     }
+    if (!mineProfile) {
+        if (profileError) cta("CAN'T LOAD YOUR PROFILE - TAP TO RETRY", () => watchProfile(), true);
+        else if (profileLoaded) cta('PICK A BOARD NAME', openNameSheet);
+        else meSlot.replaceChildren();
+        return;
+    }
+
+    if (meSlot.firstChild !== mineCard) meSlot.replaceChildren(mineCard);
+    mineName.textContent = mineProfile.name;
+
+    // The dot: an empty outline until a status is set today.
+    const status = mine ? mine.status : 'none';
+    dot.className = `status-indicator ${status}${mine && mine.backcountry ? ' backcountry' : ''}`;
+    dotBtn.setAttribute('aria-label', mine ? `Your status: ${STATUS_WORD[status]}. Tap to change` : 'No status yet. Tap to set Skiing');
+    if (dotFlip) {
+        dotFlip = false;
+        dotBtn.classList.remove('flip');
+        void dotBtn.offsetWidth;                // restart the animation
+        dotBtn.classList.add('flip');
+    }
+    // The first few visits, pulse the dot so people find it.
+    if (!dotPulseTried) {
+        dotPulseTried = true;
+        const shown = Number(readStored(DOT_HINT_KEY)) || 0;
+        if (!reducedMotion && shown < DOT_HINT_TIMES) { dotPulse = true; writeStored(DOT_HINT_KEY, shown + 1); }
+    }
+    dotBtn.classList.toggle('pulse', dotPulse);
+
+    bcBtn.hidden = !mine;
+    bcBtn.className = mine && mine.backcountry ? 'bc-toggle on' : 'bc-toggle';
+    bcBtn.setAttribute('aria-pressed', String(Boolean(mine && mine.backcountry)));
+
+    mineHint.hidden = Boolean(mine);
+    const showAgo = Boolean(mine) && mine.status !== 'later';
+    mineAgo.hidden = !showAgo;
+    if (showAgo) mineAgo.textContent = formatAgo(mine.updatedAt);
+    updateTimeInline(mine && mine.status === 'later' ? mine : null);
 }
 
 function render() {
@@ -397,11 +442,7 @@ function render() {
         .filter(([uid]) => uid !== myUid)
         .sort((a, b) => a[1].name.localeCompare(b[1].name, 'en', { sensitivity: 'base' }));
 
-    if (!mine || mine.status !== 'later') { ghostOn = false; laterOpen = false; }
-    if (mine && mine.laterTime) ghostOn = false;
-    if (mine && !mine.laterTime && laterPicker.hidden) laterOpen = false;
-    renderMe(mine, signatures);
-    updateControls(mine, Boolean(myUid && (user ? profile : cachedProfile)));
+    renderMe(mine);
 
     column1.replaceChildren();
     column2.replaceChildren();
@@ -587,30 +628,42 @@ $('name-form').addEventListener('submit', async (e) => {
 });
 
 // ---------------------------------------------------------------------------
-// One-tap status (the buttons under your own row) + 24-hour time wheels
+// Changing your status: tap the dot, scroll the time
 // ---------------------------------------------------------------------------
 
-const meControls = $('me-controls');
-const statusBtns = [...meControls.querySelectorAll('.status-btn')];
-const laterPicker = $('later-picker');
-const timePicker = $('time-picker');
-const noTimeCheckbox = $('no-time-checkbox');
-let pendingTap = null;
-let placing = false;            // true while the code (not a finger) is positioning the wheels
+let pendingEntry = null;        // what the row shows that has not been sent to Firebase yet
+let pendingRevert;              // what to go back to if that save fails
+let writeTimer = null;
+let pendingTaps = 0;            // dot taps made in the instant before sign-in state loaded
+let placing = false;            // true while the code (not a finger) is positioning the digits
 let timeWriteTimer = null;
 
-// Save a status. The board shows it at once; the write to Firebase follows in the
-// background (the SDK also queues it while briefly offline).
-function writeStatus(status, laterTime = null, backcountry = false) {
+// Change your own status. The row and board show it at once. The save to Firebase
+// follows after `delay` ms, so tapping the dot through several statuses saves only the
+// one you stop on.
+function setMine(status, laterTime = null, backcountry = false, delay = 0) {
     if (!user || !profile) return;
     const uid = user.uid;
-    const entry = { name: profile.name, status, backcountry, date: denverToday(), updatedAt: serverTimestamp() };
-    if (status === 'later' && laterTime) entry.laterTime = laterTime;
-    const before = statuses[uid];
-    statuses = { ...statuses, [uid]: { ...entry, updatedAt: serverNow() } };
+    if (!pendingEntry) pendingRevert = statuses[uid];
+    pendingEntry = { name: profile.name, status, backcountry, date: denverToday() };
+    if (status === 'later' && laterTime) pendingEntry.laterTime = laterTime;
+    statuses = { ...statuses, [uid]: { ...pendingEntry, updatedAt: serverNow() } };
+    clearTimeout(writeTimer);
+    if (delay) writeTimer = setTimeout(flushWrite, delay); else flushWrite();
     render();
+}
+
+function flushWrite() {
+    clearTimeout(writeTimer);
+    if (!pendingEntry || !user) return;
+    const uid = user.uid;
+    const entry = { ...pendingEntry, updatedAt: serverTimestamp() };
+    const before = pendingRevert;
+    pendingEntry = null;
+    // The SDK also queues this while briefly offline.
     set(ref(db, `statuses/${uid}`), entry).catch((err) => {
         console.error('Saving status failed:', err);
+        if (pendingEntry) return;               // a newer change is already on its way
         const copy = { ...statuses };
         if (before) copy[uid] = before; else delete copy[uid];
         statuses = copy;
@@ -618,9 +671,31 @@ function writeStatus(status, laterTime = null, backcountry = false) {
         showBanner("Couldn't save your status. Try again.", 6000);
     });
 }
+// Leaving the app inside the wait: save now rather than lose the tap.
+document.addEventListener('visibilitychange', () => { if (document.hidden) flushWrite(); });
+window.addEventListener('pagehide', flushWrite);
+
+// Each tap on the dot moves to the next status. Backcountry and the time start clean.
+const NEXT_STATUS = { skiing: 'later', later: 'working', working: 'skiing' };
+function cycleStatus() {
+    if (!authReady) { pendingTaps += 1; return; }       // held until sign-in state has loaded
+    const mine = myStatusToday();
+    dotPulse = false;
+    dotFlip = true;
+    timeIsSet = false;
+    timeDirty = false;
+    clearTimeout(timeWriteTimer);
+    setMine(mine ? NEXT_STATUS[mine.status] : 'skiing', null, false, SAVE_DELAY_MS);
+}
+dotBtn.addEventListener('click', cycleStatus);
+
+bcBtn.addEventListener('click', () => {
+    const mine = myStatusToday();
+    if (mine) setMine(mine.status, mine.laterTime || null, !mine.backcountry, 0);
+});
 
 // --- Scroll wheels (hour, minute) ---------------------------------------------------
-// Each wheel is a scroll box with CSS scroll-snap; the row parked in the centre is the
+// Each wheel is a one-row scroll box with CSS scroll-snap; the row parked in it is the
 // value. Row i is centred when scrollTop === i * rowHeight, so the value is read back
 // with a division. No library.
 
@@ -642,13 +717,14 @@ function buildWheel(el, values) {
         item.append(flap(pad2(v), false));
         return item;
     });
-    el.append(spacer(), ...items, spacer());
+    el.append(spacer(), ...items, spacer());       // spacers have no height in the one-row wheels
 
     const wheel = { el, values, index: 0 };
     let settleTimer = null;
     let travellingTo = null;     // scrollTop a key press / tap is animating towards, if any
+    let silent = false;          // the next settle was caused by place(), not by a person
     const last = values.length - 1;
-    const rowHeight = () => items[0].offsetHeight || 50;
+    const rowHeight = () => items[0].offsetHeight || 44;
     const nearest = () => clamp(Math.round(el.scrollTop / rowHeight()), 0, last);
 
     // Highlight row i (the others fade) and tell screen readers which one is active.
@@ -664,11 +740,16 @@ function buildWheel(el, values) {
     // moved the wheel, which switches the time on.
     wheel.commit = () => {
         clearTimeout(settleTimer);
+        settleTimer = null;
         travellingTo = null;
         const i = nearest();
+        const byCode = silent;
+        silent = false;
+        // The scroll came from the code positioning the wheel, not from a person: nothing to save.
+        if (byCode && i === wheel.index) { mark(i); return; }
         if (i !== wheel.index) {
             wheel.index = i;
-            noTimeCheckbox.checked = false;
+            timeIsSet = true;
         }
         mark(wheel.index);
         syncTime();
@@ -681,6 +762,7 @@ function buildWheel(el, values) {
         const top = wheel.index * rowHeight();
         const animate = smooth && !reducedMotion && Math.abs(el.scrollTop - top) > 1;
         travellingTo = animate ? top : null;
+        silent = placing && Math.abs(el.scrollTop - top) > 1;
         el.scrollTo({ top, behavior: animate ? 'smooth' : 'instant' });
         syncTime();
     };
@@ -688,6 +770,7 @@ function buildWheel(el, values) {
     wheel.preset = (v) => { wheel.index = Math.max(0, values.indexOf(v)); mark(wheel.index); };
     wheel.place = () => wheel.setIndex(wheel.index);
     wheel.value = () => values[wheel.index];
+    wheel.busy = () => settleTimer !== null || travellingTo !== null;      // mid-scroll
 
     // While scrolling, the highlight follows the centre row; the value is committed when
     // the scroll settles. "scrollend" says so directly where supported; the timer covers
@@ -705,8 +788,8 @@ function buildWheel(el, values) {
     });
 
     // Any deliberate gesture on a wheel switches the time on, even if it ends on the same row.
-    const timeOn = () => { noTimeCheckbox.checked = false; syncTime(); };
-    const byHand = () => { travellingTo = null; timeOn(); };     // a finger or mouse wheel takes over
+    const timeOn = () => { timeIsSet = true; syncTime(); };
+    const byHand = () => { travellingTo = null; silent = false; timeOn(); };     // a finger or mouse wheel takes over
     el.addEventListener('wheel', byHand, { passive: true });
     el.addEventListener('touchmove', byHand, { passive: true });
     el.addEventListener('click', (e) => {
@@ -730,97 +813,97 @@ function buildWheel(el, values) {
 
 const HOUR_VALUES = Array.from({ length: HOUR_MAX - HOUR_MIN + 1 }, (_, i) => HOUR_MIN + i);
 const MINUTE_VALUES = Array.from({ length: 60 / MINUTE_STEP }, (_, i) => i * MINUTE_STEP);
-const hourWheel = buildWheel($('wheel-hour'), HOUR_VALUES);
-const minuteWheel = buildWheel($('wheel-minute'), MINUTE_VALUES);
+const hourWheel = buildWheel(hourEl, HOUR_VALUES);
+const minuteWheel = buildWheel(minuteEl, MINUTE_VALUES);
 
-// Copy the wheels' values into tpHour/tpMinute and refresh the dimmed state. When a
-// person (not the code) moved them, save the new time shortly after they stop.
+// Copy the wheels' values into tpHour/tpMinute. When a person (not the code) moved them,
+// save the new time shortly after they stop.
 function syncTime() {
     tpHour = hourWheel.value();
     tpMinute = minuteWheel.value();
-    timePicker.classList.toggle('disabled', noTimeCheckbox.checked);
-    timePicker.dataset.value = `${pad2(tpHour)}:${pad2(tpMinute)}`;
-    if (placing || laterPicker.hidden) return;
+    timeInline.dataset.value = `${pad2(tpHour)}:${pad2(tpMinute)}`;
+    timeInline.classList.toggle('ghost', !timeIsSet);
+    if (placing || timeInline.hidden) return;
+    timeDirty = true;
     clearTimeout(timeWriteTimer);
     timeWriteTimer = setTimeout(writeTime, 350);
 }
 
 function writeTime() {
+    timeDirty = false;
     const mine = myStatusToday();
-    if (!mine || mine.status !== 'later' || laterPicker.hidden) return;
-    const want = noTimeCheckbox.checked ? null : `${pad2(tpHour)}:${pad2(tpMinute)}`;
-    if ((mine.laterTime || null) !== want) writeStatus('later', want, Boolean(mine.backcountry));
+    if (!mine || mine.status !== 'later') return;
+    const want = timeIsSet ? `${pad2(tpHour)}:${pad2(tpMinute)}` : null;
+    if ((mine.laterTime || null) !== want) setMine('later', want, Boolean(mine.backcountry), 0);
+    else render();
 }
 
-// Bring the buttons and wheels in line with the current status. Called on every render.
-function updateControls(mine, show) {
-    meControls.hidden = !show;
-    const status = show && mine ? mine.status : null;
-    statusBtns.forEach((b) => {
-        const on = b.dataset.status === status;
-        b.classList.toggle('selected', on);
-        b.setAttribute('aria-pressed', String(on));
-    });
-    const open = show && laterOpen && status === 'later';
-    const wasHidden = laterPicker.hidden;
-    laterPicker.hidden = !open;
-    if (open && wasHidden) {
-        const existing = /^\d\d:\d\d$/.test(mine.laterTime || '') ? mine.laterTime : null;
-        if (existing) {
-            tpHour = clamp(Number(existing.slice(0, 2)), HOUR_MIN, HOUR_MAX);
-            tpMinute = Math.floor(Number(existing.slice(3)) / MINUTE_STEP) * MINUTE_STEP;
+// Bring the inline time in line with the status. `mine` is today's Later status, or null.
+function updateTimeInline(mine) {
+    const wasHidden = timeInline.hidden;
+    timeInline.hidden = !mine;
+    if (!mine) { timeDirty = false; return; }
+    // While the person is mid-scroll, or their change is about to be saved, leave it alone.
+    if (!timeDirty && !hourWheel.busy() && !minuteWheel.busy()) {
+        const saved = /^\d\d:\d\d$/.test(mine.laterTime || '') ? mine.laterTime : null;
+        timeIsSet = Boolean(saved);
+        let hour, minute;
+        if (saved) {
+            hour = clamp(Number(saved.slice(0, 2)), HOUR_MIN, HOUR_MAX);
+            minute = Math.floor(Number(saved.slice(3)) / MINUTE_STEP) * MINUTE_STEP;
         } else {
-            ({ hour: tpHour, minute: tpMinute } = defaultLaterTime());
+            ({ hour, minute } = defaultLaterTime());     // the suggestion: next quarter hour in Jackson
         }
-        noTimeCheckbox.checked = !existing;
-        // A hidden box cannot be scrolled, so the wheels are positioned (instantly, no
-        // animation) at the moment they appear.
+        if (wasHidden || hour !== tpHour || minute !== tpMinute) {
+            // Positioned instantly, with no animation, and without counting as a change.
+            placing = true;
+            hourWheel.preset(hour);
+            minuteWheel.preset(minute);
+            hourWheel.place();
+            minuteWheel.place();
+            placing = false;
+        }
         placing = true;
-        hourWheel.preset(tpHour);
-        minuteWheel.preset(tpMinute);
-        hourWheel.place();
-        minuteWheel.place();
         syncTime();
         placing = false;
-        playWheelHint();
     }
+    clearBtn.hidden = !timeIsSet;
+    timeInline.setAttribute('aria-label', timeIsSet ? `Later at ${timeInline.dataset.value}` : `Suggested time ${timeInline.dataset.value}, not saved. Tap or scroll to use it`);
+    if (wasHidden) playWheelHint();
 }
 
-// The first few times the wheels open, they dip one row and spring back to show that
-// they scroll. It is a CSS transform on the rows, not a real scroll, so the chosen value
-// never changes and nothing is saved. Any touch, scroll or key stops it at once.
+// Tapping anywhere on a faded suggestion accepts it.
+timeInline.addEventListener('click', (e) => {
+    if (timeIsSet || e.target === clearBtn) return;
+    timeIsSet = true;
+    syncTime();
+});
+
+// The small x takes the time off again (back to plain Later, with the suggestion faded).
+clearBtn.addEventListener('click', () => {
+    const mine = myStatusToday();
+    timeIsSet = false;
+    timeDirty = false;
+    clearTimeout(timeWriteTimer);
+    if (mine && mine.status === 'later') setMine('later', null, Boolean(mine.backcountry), 0);
+});
+
+// The first few times the digits appear, they dip and spring back to show that they
+// scroll. It is a CSS transform on the rows, not a real scroll, so the value never
+// changes and nothing is saved. Any touch, scroll or key stops it at once.
 const wheelEls = [hourWheel.el, minuteWheel.el];
 const stopWheelHint = () => wheelEls.forEach((w) => w.classList.remove('hint'));
 function playWheelHint() {
     if (reducedMotion) return;
-    let played = 0;
-    try { played = Number(localStorage.getItem(WHEEL_HINT_KEY)) || 0; } catch (e) { return; }
+    const played = Number(readStored(WHEEL_HINT_KEY)) || 0;
     if (played >= WHEEL_HINT_TIMES) return;
-    try { localStorage.setItem(WHEEL_HINT_KEY, String(played + 1)); } catch (e) { return; }
+    writeStored(WHEEL_HINT_KEY, played + 1);
     wheelEls.forEach((w) => w.classList.add('hint'));
 }
 for (const w of wheelEls) {
     for (const type of ['pointerdown', 'touchstart', 'wheel', 'keydown']) w.addEventListener(type, stopWheelHint, { passive: true });
 }
 minuteWheel.el.addEventListener('animationend', stopWheelHint);     // the minute wheel finishes last
-
-// One tap on Skiing / Working / Later saves it. Backcountry starts off each time.
-statusBtns.forEach((btn) => btn.addEventListener('click', () => {
-    // Tapped in the instant before sign-in state has loaded: hold the tap, don't lose it.
-    if (!authReady) { pendingTap = btn; return; }
-    const status = btn.dataset.status;
-    const mine = myStatusToday();
-    if (mine && mine.status === status) {
-        // Already on it. For Later with no time, offer the time suggestion again.
-        if (status === 'later' && !mine.laterTime) { ghostOn = true; laterOpen = false; render(); }
-        return;
-    }
-    laterOpen = false;
-    ghostOn = status === 'later';
-    writeStatus(status);
-}));
-
-noTimeCheckbox.addEventListener('change', syncTime);     // ticking it keeps the wheel positions
 
 // ---------------------------------------------------------------------------
 // Banner (offline / errors)
@@ -859,7 +942,12 @@ function listen(path, onData) {
     });
     attach();
 }
-listen('statuses', (value) => { statuses = value; statusesLoaded = true; });
+listen('statuses', (value) => {
+    statuses = value;
+    statusesLoaded = true;
+    // A change of your own that is still waiting to be saved stays on screen.
+    if (pendingEntry && user) statuses = { ...statuses, [user.uid]: { ...pendingEntry, updatedAt: serverNow() } };
+});
 listen('names', (value) => { names = value; namesLoaded = true; });
 
 onValue(ref(db, '.info/serverTimeOffset'), (snapshot) => {
@@ -925,8 +1013,7 @@ onAuthStateChanged(auth, (nextUser) => {
     }
     watchProfile();
     render();
-    if (pendingTap && user && profile) pendingTap.click();
-    pendingTap = null;
+    for (; pendingTaps > 0; pendingTaps -= 1) if (user && profile) cycleStatus();
 });
 
 // Keep "today" honest: re-check when the tab comes back, and on a slow tick so the board
@@ -1160,7 +1247,7 @@ function renderOnboard() {
                 btn.className = 'status-btn';
                 btn.dataset.obStatus = status;
                 btn.append(indicator({ status }), text);
-                btn.addEventListener('click', () => { ghostOn = status === 'later'; writeStatus(status); });
+                btn.addEventListener('click', () => setMine(status));
                 grid.append(btn);
             }
             setCard({ step, n: APP_STEP_OFFSET + 3, total: appTotal, title: 'SET YOUR FIRST STATUS', sub: 'What are you up to today?', visual: grid });

@@ -23,15 +23,23 @@ is heading up later (and when).
   `. - '`, single spaces between words. Unique regardless of case, one name per person.
   Asked exactly once per account: it is stored in the database, so a second device
   already has it. Can be changed later ("..." in the footer, "Change name").
-- **Statuses, one tap.** Your own row is pinned at the top with three big buttons under
-  it: Skiing, Working, Later. One tap saves; there is no sheet and no Save button.
-  - *Later* saves at once with no time, and a faded `@ 13:30` (the next quarter hour in
-    Jackson) appears next to LATER on your row. Tap it to accept; ignore it and nothing
-    more is saved. Tapping an accepted time opens two scroll wheels (06:00-18:45,
-    15-minute steps) that save when they settle; "No set time" removes the time. The
-    first three times the wheels open they nudge once to show that they scroll.
-  - *Backcountry gear* is a small toggle on your own row. It is off again every time a
-    status is picked (deliberately not remembered).
+- **Statuses: tap your dot.** Your own row is pinned at the top. Tapping its coloured
+  dot moves to the next status: Skiing (green) -> Later (yellow) -> Working (red) ->
+  Skiing. With no status today the dot is an empty outline and the first tap sets
+  Skiing. The row changes at once; the save follows 800 ms after the last tap
+  (`SAVE_DELAY_MS`), so tapping through writes only the status you stop on. The dot
+  pulses on the first three visits so people find it.
+  - *Later* saves with no time, and a faded `@ 13:30` (the next quarter hour in
+    Jackson) appears on your row. The hour and minute digits are themselves scrollable
+    (swipe, mouse wheel, arrow keys; 06:00-18:45 in 15-minute steps). Tapping or
+    scrolling the faded time accepts it; it saves when the digits settle. A small `x`
+    removes the time again. Ignored, nothing beyond "Later" is saved. The first three
+    times the digits appear they nudge once to show that they scroll.
+  - On a phone your own row shows `@ 13:30` without the word LATER so it stays on one
+    line (the yellow dot already says it); wider screens show `LATER @ 13:30`. A long
+    name pushes the time to a second line.
+  - *Backcountry gear* is a small toggle on your own row. It is off again every time
+    the status changes (deliberately not remembered).
   - On the board a timed row reads `LATER 13:30`; Later with no time shows nothing on
     the right; Skiing and Working show how long ago they were set.
 - **Stays signed in.** Sign-in is kept on the device (`browserLocalPersistence`). The
@@ -144,7 +152,7 @@ Both scripts run only against the emulators and reset the emulator data when the
 
 ```bash
 node qc/1_rules_test.mjs                 # 82 rules checks, no dependencies
-node qc/2_ui_test.js [screenshot-dir]    # 240 browser checks, needs the playwright package
+node qc/2_ui_test.js [screenshot-dir]    # 217 browser checks, needs the playwright package
                                          # and its full Chromium (npx playwright install chromium)
 ```
 
@@ -160,11 +168,13 @@ What they cover:
 - **Browser:** signed-out load with no console errors; 390x844 phone layout with no
   horizontal overflow; tap targets >= 44px; inputs >= 16px; manifest, icons and service
   worker; Google popup sign-in (the emulator's stand-in Google page); in-app browser
-  message; board name validation and uniqueness; one-tap status writes; the backcountry
-  toggle (off on every status pick); the ghost time (offered only after Later, saved
-  only when tapped, clamps); 24-hour scroll wheels (mouse wheel, touch drag, keyboard,
-  tap a row), their hint animation (value unchanged, stops on touch, off under
-  reduced motion); sign-out only through settings + confirm; name not asked again on
+  message; board name validation and uniqueness; tapping the dot (cycle order, one
+  debounced write, empty outline, pulse); the backcountry toggle (off on every status
+  change); the faded suggested time (own row only, saved only when tapped or
+  scrolled, clamps, removed with the x); the inline scrollable digits (mouse wheel,
+  touch drag, keyboard, no page scroll while dragging), their hint animation (value
+  unchanged, off under reduced motion); one-line row at 390px;
+  sign-out only through settings + confirm; name not asked again on
   a second device; board painted from the kept copy with the database unreachable and
   with no connection at all; a kept copy from yesterday not shown; a new service
   worker waiting, then taking over in the background with no reload; blank right side
@@ -206,7 +216,7 @@ See SETUP.md for the manual check after cutover.
    day for the whole project (https://firebase.google.com/docs/auth/limits, checked
    2026-12-10).
 
-9. **Backcountry resets on every status pick** and is kept when only the time changes
+9. **Backcountry resets on every status change** and is kept when only the time changes
    (changing the time is not picking a status).
 10. **The Firebase SDK version appears in two places** (`app.js` imports and `SDK` in
     `sw.js`). If one is bumped without the other the app still works; it just loses the
@@ -220,7 +230,8 @@ See SETUP.md for the manual check after cutover.
 - **Picker range:** `HOUR_MIN`, `HOUR_MAX`, `MINUTE_STEP` at the top of `app.js`.
 - **Timezone:** `BOARD_TZ` in `app.js`.
 - **After changing shell files:** bump `CACHE` in `sw.js` if you rename or add files.
-- **Wheel hint:** `WHEEL_HINT_TIMES` in `app.js` (how many times the nudge plays).
+- **Hints:** `WHEEL_HINT_TIMES` and `DOT_HINT_TIMES` in `app.js`.
+- **Save delay after a dot tap:** `SAVE_DELAY_MS` in `app.js`.
 
 ## License
 

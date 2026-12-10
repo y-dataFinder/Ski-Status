@@ -76,6 +76,16 @@ const skipIntro = (context) => context.addInitScript(() => {
     try { localStorage.setItem('skistatus.onboard', JSON.stringify({ exited: true })); } catch (e) { /* opaque origin */ }
 });
 
+// Tap your own dot until it shows the wanted status (it cycles skiing -> later -> working).
+async function dotTo(page, want) {
+    await page.waitForSelector('#settings-btn', { state: 'visible' });      // sign-in state has loaded
+    for (let i = 0; i < 4; i++) {
+        if (await page.$eval('#status-dot .status-indicator', (d, w) => d.classList.contains(w), want)) return;
+        await page.click('#status-dot');
+    }
+    throw new Error('dot never reached ' + want);
+}
+
 // Google sign-in through the auth emulator's stand-in account page.
 async function googleSignIn(page, button = '#google-btn', existingEmail = null) {
     const [popup] = await Promise.all([page.waitForEvent('popup', { timeout: 10000 }), page.click(button)]);
@@ -238,14 +248,14 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null) 
     check('name tidied ("  Ben   M. " -> "Ben M.") and reserved under lowercased key', (await dbGet('names/ben m,')) === uid);
     check('profile written', JSON.stringify(await dbGet(`profiles/${uid}`)) === JSON.stringify({ name: 'Ben M.', nameKey: 'ben m,' }));
     await page.waitForFunction(() => document.querySelector('#me-card .user-name'));
-    check('own row pinned at top, NOT SET, with the three status buttons right under it', (await page.textContent('#me-card')).replace(/\s+/g, ' ').trim() === 'Ben M.NOT SET'
-        && (await page.$$eval('#me-controls .status-btn', (b) => b.filter((x) => x.getClientRects().length).map((x) => x.textContent.trim()).join())) === 'Skiing,Working,Later');
+    check('own row pinned at top: empty dot, name, TAP THE DOT; no status buttons under it', (await page.textContent('#me-card')).replace(/\s+/g, ' ').trim().startsWith('Ben M.')
+        && (await page.textContent('#me-card .me-hint')) === 'TAP THE DOT' && (await page.$$('.status-btn')).length === 0 && !(await page.$('#me-controls')));
     check('the name sheet was shown exactly once, at first sign-in', await page.$eval('#name-modal', (m) => !m.classList.contains('active')));
     check('own row is the first thing above the board', await page.evaluate(() =>
         document.getElementById('me-card').getBoundingClientRect().bottom <= document.querySelector('.column .user-card').getBoundingClientRect().top));
 
     // =====================================================================
-    // 4. One-tap status, backcountry toggle, ghost time, wheels (12:07 in Jackson)
+    // 4. Tap the dot to change status; backcountry toggle; time in line on the row (12:07 in Jackson)
     // =====================================================================
     await setClock(page, NOON07);
     const cdp = await ctx.newCDPSession(page);
@@ -260,217 +270,179 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null) 
     const myStatus = () => dbGet(`statuses/${uid}`);
     const dbSettles = async (test) => { for (let i = 0; i < 40; i++) { const v = await myStatus(); if (v && test(v)) return v; await page.waitForTimeout(100); } return myStatus(); };
     const noSheet = () => page.$$eval('.modal', (m) => m.every((x) => !x.classList.contains('active')));
-    check('no <input type=time> anywhere', (await page.$$('input[type=time]')).length === 0);
-    check('status buttons are big (>= 60px tall, three across)', await page.$$eval('#me-controls .status-btn', (b) => b.every((x) => x.getBoundingClientRect().height >= 60 && x.getBoundingClientRect().width >= 100)
-        && new Set(b.map((x) => Math.round(x.getBoundingClientRect().top))).size === 1));
-    check('wheels hidden, no ghost time, no backcountry toggle before a status is set', await page.$eval('#later-picker', (e) => e.hidden) && !(await page.$('#ghost-time')) && !(await page.$('#bc-toggle')));
+    const dotIs = () => page.$eval('#status-dot .status-indicator', (d) => d.className.replace('status-indicator ', ''));
+    const vis = (sel) => page.$eval(sel, (e) => e.getClientRects().length > 0);
+    check('no <input type=time>, no status sheet, no wheel window, no "No set time" box anywhere', (await page.$$('input[type=time], #status-modal, #later-picker, #no-time-checkbox, #time-picker')).length === 0);
+    const dot0 = await page.$eval('#status-dot', (b) => { const r = b.getBoundingClientRect(), d = b.querySelector('.status-indicator'), cs = getComputedStyle(d);
+        return { w: r.width, h: r.height, cls: d.className, bg: cs.backgroundColor, border: cs.borderTopWidth + ' ' + cs.borderTopStyle, pulse: b.classList.contains('pulse'), label: b.getAttribute('aria-label') }; });
+    check('no status today: the dot is an empty outline', /none/.test(dot0.cls) && dot0.bg === 'rgba(0, 0, 0, 0)' && dot0.border === '2px solid', JSON.stringify(dot0));
+    check('dot hit area >= 44px, labelled for screen readers', dot0.w >= 44 && dot0.h >= 44 && /Tap to set Skiing/.test(dot0.label));
+    check('first visits: the dot pulses so people find it (count kept)', dot0.pulse && await page.evaluate(() => localStorage.getItem('skistatus.dotHint') === '1')
+        && await page.$eval('#status-dot', (b) => getComputedStyle(b, '::before').animationName === 'dot-pulse'));
+    check('time digits and backcountry toggle not shown before a status is set', !(await vis('#time-inline')) && !(await vis('#bc-toggle')));
+    await shot(page, '3_row_not_set.png');
 
-    await page.click('.status-btn[data-status=skiing]');
-    await page.waitForSelector('#me-card .status-indicator.skiing');
+    // first tap = Skiing, shown at once, saved ~800ms after the last tap
+    await page.click('#status-dot');
+    check('first tap sets Skiing (green) on the row immediately, with a flip', (await dotIs()) === 'skiing' && await page.$eval('#status-dot', (b) => b.classList.contains('flip')
+        && getComputedStyle(b.querySelector('.status-indicator')).animationName === 'dot-flip') && /Just now/.test(await page.textContent('#me-card .last-updated')));
+    check('pulse stops once the dot has been tapped', !(await page.$eval('#status-dot', (b) => b.classList.contains('pulse'))));
+    await page.waitForTimeout(400);
+    check('nothing is written yet 400ms after the tap (debounce)', (await myStatus()) === null);
     let st = await dbSettles((v) => v.status === 'skiing');
-    check('ONE tap on Skiing saves it (no sheet, no Save button)', st.status === 'skiing' && st.name === 'Ben M.' && st.date === today && st.backcountry === false
+    check('saved by itself about 800ms after the tap: right shape, no sheet, no Save button', st && st.status === 'skiing' && st.name === 'Ben M.' && st.date === today && st.backcountry === false
         && typeof st.updatedAt === 'number' && Object.keys(st).length === 5 && await noSheet() && !(await page.$('#save-status-btn')), JSON.stringify(st));
-    check('the tapped button shows as selected', await page.$eval('.status-btn[data-status=skiing]', (b) => b.classList.contains('selected') && b.getAttribute('aria-pressed') === 'true'));
-    check('no ghost time on Skiing', !(await page.$('#ghost-time')));
 
-    // A. backcountry: a small toggle of its own on the row, off whenever a status is set
-    const bc = () => page.$eval('#bc-toggle', (b) => { const r = b.getBoundingClientRect(), g = document.querySelector('.quick-status').getBoundingClientRect(), n = document.querySelector('#me-card .user-name').getBoundingClientRect();
-        return { on: b.getAttribute('aria-pressed') === 'true', inRow: !!b.closest('#me-card'), awayFromButtons: r.bottom <= g.top, afterName: r.left >= n.right - 1, w: r.width, h: r.height,
+    // cycling: skiing -> later -> working -> skiing; only the status you stop on is written
+    const seen = new Set();
+    let watching = true;
+    const watcher = (async () => { while (watching) { const v = await myStatus(); if (v) seen.add(v.status); await new Promise((r) => setTimeout(r, 60)); } })();
+    await page.click('#status-dot');
+    const second = await dotIs();
+    await page.click('#status-dot');
+    const third = await dotIs();
+    await page.waitForTimeout(1500);
+    watching = false; await watcher;
+    check('cycle order: Skiing -> Later (yellow) -> Working (red)', second === 'later' && third === 'working', `${second} ${third}`);
+    check('two quick taps = one write: "later" never reached the database, "working" did', seen.has('working') && !seen.has('later'), [...seen].join());
+    await page.click('#status-dot');
+    check('Working -> Skiing completes the cycle', (await dotIs()) === 'skiing');
+    st = await dbSettles((v) => v.status === 'skiing');
+    check('dot colours: green / yellow / red', await page.evaluate(() => ['skiing', 'later', 'working'].map((c) => { const d = document.createElement('span'); d.className = 'status-indicator ' + c; document.body.append(d);
+        const col = getComputedStyle(d).backgroundColor; d.remove(); return col; }).join('|')) === 'rgb(0, 255, 0)|rgb(255, 255, 0)|rgb(255, 0, 0)');
+
+    // backcountry: small toggle on the row, off on every status change
+    const bc = () => page.$eval('#bc-toggle', (b) => { const r = b.getBoundingClientRect(), n = document.querySelector('#me-card .user-name').getBoundingClientRect();
+        return { on: b.getAttribute('aria-pressed') === 'true', inRow: !!b.closest('#me-card'), afterName: r.left >= n.left, w: r.width, h: r.height,
             small: parseFloat(getComputedStyle(b).fontSize) <= 16, ring: getComputedStyle(b.querySelector('.bc-ring')).borderTopColor }; });
     let b0 = await bc();
-    check('backcountry toggle: small, on your own row beside the name, apart from the status buttons, off by default', !b0.on && b0.inRow && b0.awayFromButtons && b0.afterName && b0.small && b0.w >= 44 && b0.h >= 44, JSON.stringify(b0));
-    check('backcountry is not among the status buttons or a checkbox any more', !(await page.$('#backcountry-checkbox')) && (await page.$$('#me-controls .status-btn')).length === 3);
+    check('backcountry toggle: small, on your own row, off by default', !b0.on && b0.inRow && b0.afterName && b0.small && b0.w >= 44 && b0.h >= 44, JSON.stringify(b0));
     await page.click('#bc-toggle');
     st = await dbSettles((v) => v.backcountry === true);
     b0 = await bc();
     check('tapping the toggle saves backcountry on (orange ring), status unchanged', st.backcountry === true && st.status === 'skiing' && b0.on && b0.ring === 'rgb(255, 153, 0)'
         && await page.$eval('#me-card .status-indicator', (d) => d.classList.contains('backcountry')), JSON.stringify([st, b0]));
-    await page.click('.status-btn[data-status=working]');
-    st = await dbSettles((v) => v.status === 'working');
-    check('setting a status puts backcountry back to OFF (not remembered)', st.status === 'working' && st.backcountry === false && !(await bc()).on, JSON.stringify(st));
-    check('nothing about backcountry is kept on the device', await page.evaluate(() => Object.keys(localStorage).every((k) => !/backcountry|bc/i.test(k))));
-    check('no ghost time on Working', !(await page.$('#ghost-time')));
-
-    // B. Later: saved at once with no time; a faded "@ 12:15" is offered
-    await page.click('.status-btn[data-status=later]');
-    await page.waitForSelector('#ghost-time');
+    await shot2x('17_dot_cycle.png');
+    await page.click('#status-dot');
+    const hintAtFirst = await page.evaluate(() => ({ cls: [...document.querySelectorAll('#time-inline .wheel')].map((w) => w.classList.contains('hint')).join(),
+        anim: getComputedStyle(document.querySelector('#wheel-hour .selected')).animationName, dur: getComputedStyle(document.querySelector('#wheel-hour .selected')).animationDuration,
+        delay: getComputedStyle(document.querySelector('#wheel-minute .selected')).animationDelay }));
     st = await dbSettles((v) => v.status === 'later');
-    await page.waitForTimeout(300);
-    const ghost = await page.$eval('#ghost-time', (g) => ({ time: g.dataset.time, text: g.querySelector('.flap').getAttribute('aria-label'), opacity: Number(getComputedStyle(g).opacity),
-        h: g.getBoundingClientRect().height, w: g.getBoundingClientRect().width, afterLater: g.previousElementSibling.getAttribute('aria-label') }));
-    check('tapping Later saves "later" immediately with NO time', st.status === 'later' && !('laterTime' in st) && Object.keys(st).length === 5, JSON.stringify(st));
-    check('a faded "@ 12:15" appears next to LATER (next quarter hour in Jackson)', ghost.time === '12:15' && ghost.text === '@ 12:15' && ghost.opacity < 0.5 && ghost.afterLater === 'LATER', JSON.stringify(ghost));
-    check('ghost is a >= 44px tap target; wheels still closed', ghost.h >= 44 && ghost.w >= 44 && await page.$eval('#later-picker', (e) => e.hidden), JSON.stringify(ghost));
-    check('ghost never shows on other people\'s rows (Zoe is Later with no time)', (await page.$$('.column .ghost, .column .time-btn')).length === 0);
-    check('own row with ghost fits: no horizontal overflow', await page.evaluate(() => document.documentElement.scrollWidth <= 390));
+    check('changing status puts backcountry back to OFF', st.status === 'later' && st.backcountry === false && !(await bc()).on, JSON.stringify(st));
+    check('nothing about backcountry is kept on the device', await page.evaluate(() => Object.keys(localStorage).every((k) => !/backcountry|bc/i.test(k))));
+
+    // Later: saved with no time; faded "@ 12:15" on the row, whose digits scroll
+    const ti = () => page.$eval('#time-inline', (t) => { const r = t.getBoundingClientRect(), h = t.querySelector('#wheel-hour'), m = t.querySelector('#wheel-minute'), row = document.getElementById('me-card').getBoundingClientRect();
+        return { shown: r.width > 0, ghost: t.classList.contains('ghost'), value: t.dataset.value, opacity: Number(getComputedStyle(h).opacity),
+            hour: h.querySelector('.selected').textContent, minute: m.querySelector('.selected').textContent, tiles: h.querySelectorAll('.selected .flap-char').length,
+            hw: h.getBoundingClientRect().width, hh: h.clientHeight, rowH: h.querySelector('.wheel-item').offsetHeight, snap: getComputedStyle(h).scrollSnapType, overscroll: getComputedStyle(h).overscrollBehaviorY,
+            touch: getComputedStyle(h).touchAction, role: h.getAttribute('role'), tab: h.tabIndex, options: [...h.querySelectorAll('[role=option]')].map((o) => o.textContent).join(),
+            mOptions: [...m.querySelectorAll('[role=option]')].map((o) => o.textContent).join(), at: t.textContent.includes('@'),
+            clear: t.querySelector('#time-clear').getClientRects().length > 0, hint: [h, m].map((w) => w.classList.contains('hint')).join(),
+            oneLine: row.height <= 62 && r.top >= row.top && r.bottom <= row.bottom, rowHeight: row.height, scrollTop: h.scrollTop }; });
+    let t0 = await ti();
+    check('Later saves at once with NO time', !('laterTime' in st) && Object.keys(st).length === 5, JSON.stringify(st));
+    check('a faded "@ 12:15" appears on your row (next quarter hour in Jackson), not saved', t0.shown && t0.ghost && t0.value === '12:15' && t0.at && t0.opacity < 0.5 && t0.hour === '12' && t0.minute === '15' && !t0.clear, JSON.stringify(t0));
+    check('the digits are split-flap tiles inside one-row scroll-snap boxes (06-18, 00/15/30/45), focusable listboxes', t0.tiles === 2 && t0.snap.startsWith('y') && t0.hh === t0.rowH && t0.rowH >= 44
+        && t0.options === '06,07,08,09,10,11,12,13,14,15,16,17,18' && t0.mOptions === '00,15,30,45' && t0.role === 'listbox' && t0.tab === 0, JSON.stringify(t0));
+    check('digits cannot drag the page: overscroll-behavior contain, touch-action pan-y', t0.overscroll === 'contain' && t0.touch === 'pan-y');
+    check('the row stays on ONE line at 390px (short name), no sideways scroll', t0.oneLine && await page.evaluate(() => document.documentElement.scrollWidth <= 390), `row ${t0.rowHeight}px`);
+    check('first appearance: digits play the scroll hint (600ms, minute staggered)', hintAtFirst.cls === 'true,true' && hintAtFirst.anim === 'wheel-hint' && hintAtFirst.dur === '0.6s' && hintAtFirst.delay === '0.12s', JSON.stringify(hintAtFirst));
+    check('the suggestion never shows on other people\'s rows (Zoe is Later with no time)', (await page.$$('.column .ghost, .column .wheel, .column .time-inline')).length === 0);
     await shot2x('16_ghost_time.png');
-    await page.waitForTimeout(600);
-    check('ghost ignored: still nothing saved beyond Later', !('laterTime' in (await myStatus())));
-    await page.click('#ghost-time');
-    await page.waitForSelector('#time-adjust');
-    st = await dbSettles((v) => v.laterTime === '12:15');
-    check('tapping the ghost accepts it: saved laterTime 12:15, shown solid as LATER 12:15', st.laterTime === '12:15' && st.status === 'later' && !(await page.$('#ghost-time'))
-        && await page.$eval('#time-adjust', (t) => getComputedStyle(t).opacity === '1' && t.querySelector('.flap').getAttribute('aria-label') === 'LATER 12:15'), JSON.stringify(st));
-    check('wheels do not open by themselves', await page.$eval('#later-picker', (e) => e.hidden));
-
-    // Tapping the accepted time opens the wheels; the first few times they nudge to show they scroll
-    await page.click('#time-adjust');
-    const hinting = () => page.$$eval('.wheel', (w) => w.map((x) => x.classList.contains('hint')));
-    const hintMoving = () => page.$eval('#wheel-hour .selected', (e) => getComputedStyle(e).animationName);
-    check('tapping the saved time opens the scroll wheels', await page.$eval('#later-picker', (e) => !e.hidden));
-    check('first open: both wheels play the scroll hint (600ms, minute wheel staggered)', (await hinting()).join() === 'true,true' && (await hintMoving()) === 'wheel-hint'
-        && await page.$eval('#wheel-hour .selected', (e) => getComputedStyle(e).animationDuration === '0.6s' && getComputedStyle(e).animationDelay === '0s')
-        && await page.$eval('#wheel-minute .selected', (e) => getComputedStyle(e).animationDelay === '0.12s'));
     await page.waitForTimeout(1100);
-    const tp = () => page.$eval('#time-picker', (e) => e.dataset.value);
-    st = await myStatus();
-    check('after the hint: it has stopped, value unchanged (12:15), nothing saved by it', (await hinting()).join() === 'false,false' && (await tp()) === '12:15' && st.laterTime === '12:15'
-        && await page.$eval('#wheel-hour', (w) => w.scrollTop === 6 * w.querySelector('.wheel-item').offsetHeight) && !(await page.isChecked('#no-time-checkbox')), JSON.stringify(st));
-    await page.click('#time-adjust');
-    check('tapping the time again closes the wheels', await page.$eval('#later-picker', (e) => e.hidden));
-    await page.click('#time-adjust');
-    check('second open: hint plays again', (await hinting()).join() === 'true,true');
-    { const b = await page.locator('#wheel-hour').boundingBox(); await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2); await page.mouse.wheel(0, 1); }
-    await page.waitForTimeout(50);
-    check('hint stops immediately when the wheel is touched/scrolled', (await hinting()).join() === 'false,false');
-    await page.waitForTimeout(700);
-    check('a 1px nudge snapped back: still 12:15', (await tp()) === '12:15' && (await myStatus()).laterTime === '12:15');
-    await page.click('#time-adjust'); await page.click('#time-adjust');
-    check('third open: hint plays', (await hinting()).join() === 'true,true');
-    await page.waitForTimeout(1000);
-    await page.click('#time-adjust'); await page.click('#time-adjust');
-    check('fourth open: no hint any more (count kept in localStorage)', (await hinting()).join() === 'false,false' && await page.evaluate(() => localStorage.getItem('skistatus.wheelHint') === '3'));
-    check('opened on the saved time with the time on', (await tp()) === '12:15' && !(await page.isChecked('#no-time-checkbox')));
-    await page.check('#no-time-checkbox');
-    st = await dbSettles((v) => !('laterTime' in v));
-    check('ticking No set time removes the saved time', !('laterTime' in st) && st.status === 'later', JSON.stringify(st));
+    t0 = await ti();
+    check('after the hint: stopped, value unchanged (12:15), still a suggestion, nothing saved by it', t0.hint === 'false,false' && t0.value === '12:15' && t0.ghost && !('laterTime' in (await myStatus())), JSON.stringify(t0));
 
-    // ---- scroll wheels
-    const wheelInfo = (id) => page.$eval(id, (w) => ({
-        role: w.getAttribute('role'), tab: w.tabIndex, label: w.getAttribute('aria-label'),
-        options: [...w.querySelectorAll('[role=option]')].map((o) => o.textContent),
-        selected: [...w.querySelectorAll('[aria-selected=true]')].map((o) => o.textContent).join(','),
-        active: (document.getElementById(w.getAttribute('aria-activedescendant')) || {}).textContent,
-        scrollTop: w.scrollTop, height: w.clientHeight, row: w.querySelector('.wheel-item').offsetHeight,
-        snap: getComputedStyle(w).scrollSnapType, width: w.getBoundingClientRect().width,
-        fadedOpacity: getComputedStyle(w.querySelector('.wheel-item:not(.selected)')).opacity,
-        centred: (() => { const r = w.getBoundingClientRect(), c = w.querySelector('.selected').getBoundingClientRect(); return Math.abs((r.top + r.bottom) / 2 - (c.top + c.bottom) / 2) <= 1; })(),
-    }));
-    let hw = await wheelInfo('#wheel-hour'), mw = await wheelInfo('#wheel-minute');
-    check('no arrow buttons left; two wheels instead', (await page.$$('.tp-btn')).length === 0 && (await page.$$('.wheel')).length === 2);
-    check('hour wheel lists 06-18, minute wheel 00/15/30/45', hw.options.join() === '06,07,08,09,10,11,12,13,14,15,16,17,18' && mw.options.join() === '00,15,30,45');
-    check('wheels are focusable listboxes with labels and an active option', hw.role === 'listbox' && mw.role === 'listbox' && hw.tab === 0 && mw.tab === 0
-        && /Hour/.test(hw.label) && /Minute/.test(mw.label) && hw.selected === '12' && hw.active === '12' && mw.selected === '15' && mw.active === '15', JSON.stringify([hw, mw]));
-    check('wheels use CSS scroll-snap and show 3 rows', hw.snap.startsWith('y') && hw.height === 3 * hw.row && mw.height === 3 * mw.row, `${hw.snap} ${hw.height} ${hw.row}`);
-    check('opened already positioned on 12:15 (no animation), centre row centred', hw.scrollTop === 6 * hw.row && mw.scrollTop === 1 * mw.row && hw.centred && mw.centred, `${hw.scrollTop} ${mw.scrollTop}`);
-    check('centre row is full-strength flap tiles, rows above/below faded', Number(hw.fadedOpacity) < 0.5
-        && await page.$eval('#wheel-hour .selected', (e) => getComputedStyle(e).opacity === '1' && e.querySelectorAll('.flap-char').length === 2));
-    check('wheel rows are >= 44px tall and wide', hw.row >= 44 && hw.width >= 44 && mw.width >= 44);
-    const dimmed = () => page.$eval('#time-picker', (e) => e.classList.contains('disabled') && getComputedStyle(e).pointerEvents !== 'none' && Number(getComputedStyle(e).opacity) < 0.5);
-    check('with No set time ticked the wheels are dimmed but still usable', await dimmed());
+    // accept by tapping
+    await page.click('#wheel-hour');
+    st = await dbSettles((v) => v.laterTime === '12:15');
+    t0 = await ti();
+    check('tapping the faded time accepts it: solid, saved as 12:15, small x appears', st.laterTime === '12:15' && !t0.ghost && t0.opacity === 1 && t0.clear && t0.value === '12:15', JSON.stringify([st, t0]));
 
-    // Wait for the wheels to settle on a value (the app commits on scroll end).
-    const settles = (v) => page.waitForFunction((want) => document.getElementById('time-picker').dataset.value === want, v, { timeout: 5000 }).then(() => true, () => false);
+    // scrolling the digits
+    const tp = () => page.$eval('#time-inline', (e) => e.dataset.value);
+    const settles = (v) => page.waitForFunction((want) => document.getElementById('time-inline').dataset.value === want, v, { timeout: 5000 }).then(() => true, () => false);
+    const saves = async (v) => (await dbSettles((x) => x.laterTime === v)).laterTime === v;
     const centre = async (id) => { const b = await page.locator(id).boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
-    // Mouse wheel / trackpad: scroll by a number of rows.
-    const spin = async (id, rows) => { const c = await centre(id); await page.mouse.move(c.x, c.y); await page.mouse.wheel(0, rows * hw.row); };
-    // Finger drag on a touch screen (Chromium's synthetic touch scroll): positive rows = later values.
-    const drag = async (id, rows) => { const c = await centre(id); await cdp.send('Input.synthesizeScrollGesture', { x: c.x, y: c.y, yDistance: -rows * hw.row, gestureSourceType: 'touch', speed: 300 }); };
-
+    const ROW = t0.rowH;
+    const spin = async (id, rows) => { const c = await centre(id); await page.mouse.move(c.x, c.y); await page.mouse.wheel(0, rows * ROW); };
+    const drag = async (id, rows) => { const c = await centre(id); await cdp.send('Input.synthesizeScrollGesture', { x: c.x, y: c.y, yDistance: -rows * ROW, gestureSourceType: 'touch', speed: 300 }); };
     await spin('#wheel-hour', 1);
-    check('mouse wheel: hour scrolls one row and settles on 13', await settles('13:15'), await tp());
-    check('one scroll gesture turns the time on (No set time unticked, wheels not dimmed)', !(await page.isChecked('#no-time-checkbox')) && !(await dimmed()));
-    await spin('#wheel-minute', 1);
-    check('mouse wheel: minute scrolls to 30 -> 13:30', await settles('13:30'), await tp());
-    hw = await wheelInfo('#wheel-hour');
-    check('after settling the wheel rests exactly on a row, highlighted and announced', hw.scrollTop === 7 * hw.row && hw.selected === '13' && hw.active === '13' && hw.centred, JSON.stringify(hw.scrollTop));
-
-    await page.check('#no-time-checkbox');
-    check('ticking No set time again keeps the wheel positions and dims them', (await tp()) === '13:30' && (await wheelInfo('#wheel-hour')).scrollTop === 7 * hw.row && await dimmed());
+    check('mouse wheel on the hour digits: 12 -> 13, snaps, saves itself', await settles('13:15') && await saves('13:15'), await tp());
+    check('after settling the digits rest exactly on a value', (await ti()).scrollTop === 7 * ROW && (await ti()).hour === '13');
     await drag('#wheel-minute', 1);
-    check('touch drag while dimmed: wheel still scrolls (30 -> 45) and the time comes back on', await settles('13:45') && !(await page.isChecked('#no-time-checkbox')), await tp());
+    check('touch drag on the minute digits: 15 -> 30, saves itself', await settles('13:30') && await saves('13:30'), await tp());
     await drag('#wheel-hour', -3);
-    check('touch drag: hour back three rows (13 -> 10)', await settles('10:45'), await tp());
-
-    await spin('#wheel-hour', 30);
-    check('non-looping: scrolling past the end stops at 18', await settles('18:45'), await tp());
-    check('max is 18:45', (await tp()) === '18:45');
-    await spin('#wheel-hour', -30);
-    await spin('#wheel-minute', -30);
-    check('non-looping: scrolling past the start stops at 06:00', await settles('06:00'), await tp());
-
+    check('touch drag on the hour digits: 13 -> 10', await settles('10:30') && await saves('10:30'), await tp());
     await page.focus('#wheel-hour');
     await page.keyboard.press('End');
-    check('keyboard: End -> 18', await settles('18:00'), await tp());
+    check('keyboard: End -> 18', await settles('18:30'), await tp());
+    await page.keyboard.press('ArrowDown');
+    await page.waitForTimeout(400);
+    check('non-looping: stays on 18 past the end', (await tp()) === '18:30');
     await page.keyboard.press('Home');
-    check('keyboard: Home -> 06', await settles('06:00'), await tp());
+    check('keyboard: Home -> 06', await settles('06:30'), await tp());
     for (let k = 0; k < 8; k++) await page.keyboard.press('ArrowDown');
     await page.keyboard.press('ArrowUp');
-    check('keyboard: ArrowDown x8, ArrowUp -> 13', await settles('13:00'), await tp());
-    await page.keyboard.press('Home'); await page.keyboard.press('ArrowUp');
-    check('keyboard: ArrowUp at the first row stays on 06', await settles('06:00'), await tp());
-    for (let k = 0; k < 7; k++) await page.keyboard.press('ArrowDown');
+    check('keyboard: ArrowDown x8, ArrowUp -> 13', await settles('13:30'), await tp());
     await page.focus('#wheel-minute');
-    await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowDown');
-    check('keyboard: minute ArrowDown x2 -> 13:30', await settles('13:30'), await tp());
-    await page.waitForTimeout(600);
-    check('keyboard move ends exactly on the row', (await wheelInfo('#wheel-minute')).scrollTop === 2 * hw.row && (await wheelInfo('#wheel-hour')).scrollTop === 7 * hw.row);
-
-    await page.click('#wheel-minute-45');
-    check('tapping the faded row below brings it to the centre (-> 13:45)', await settles('13:45'), await tp());
-    await page.waitForTimeout(600);
-    await page.click('#wheel-minute-30');
-    check('tapping the faded row above brings it back (-> 13:30)', await settles('13:30'), await tp());
-    await page.waitForTimeout(600);
-    await page.check('#no-time-checkbox');
-    await page.click('#wheel-hour-13');
-    check('a gesture that ends on the same row still turns the time on', !(await page.isChecked('#no-time-checkbox')) && (await tp()) === '13:30');
-    await page.waitForTimeout(400);
-    check('picker shows 24h digits as tiles (13:30)', (await tp()) === '13:30'
-        && (await page.$eval('#wheel-hour .selected', (e) => e.textContent)) === '13' && (await page.$eval('#wheel-minute .selected', (e) => e.textContent)) === '30');
+    await page.keyboard.press('ArrowDown');
+    check('keyboard on minutes: 30 -> 45; max of the range is 18:45', await settles('13:45') && await saves('13:45'), await tp());
+    await page.keyboard.press('ArrowUp');
+    check('back to 13:30, saved', await settles('13:30') && await saves('13:30'));
     await page.waitForTimeout(500);
-    await shot2x('9_wheel_picker.png');
-    check('wheels kept their place through the screenshot', (await wheelInfo('#wheel-hour')).scrollTop === 7 * hw.row && (await tp()) === '13:30');
-    check('tap targets >= 44px (own row, status buttons, wheels open)', (await smallTapTargets(page)).length === 0, (await smallTapTargets(page)).join('; '));
-    check('own row + buttons + wheels fit the 844px viewport above the fold, no sideways scroll', await page.evaluate(() =>
-        document.getElementById('later-picker').getBoundingClientRect().bottom <= innerHeight && document.documentElement.scrollWidth <= innerWidth));
-    await shot(page, '3_wheels_inline.png');
-    st = await dbSettles((v) => v.laterTime === '13:30');
-    check('wheel changes save themselves once the wheel settles (13:30), right shape',
-        st && st.name === 'Ben M.' && st.status === 'later' && st.laterTime === '13:30' && st.backcountry === false
-        && st.date === today && typeof st.updatedAt === 'number' && Object.keys(st).length === 6, JSON.stringify(st));
-    check('own row shows LATER 13:30', await page.$eval('#me-card .flap', (e) => e.getAttribute('aria-label') === 'LATER 13:30'));
+    st = await myStatus();
+    check('saved status has the right shape', st.name === 'Ben M.' && st.status === 'later' && st.laterTime === '13:30' && st.backcountry === false && st.date === today && Object.keys(st).length === 6, JSON.stringify(st));
+
+    // dragging the digits must not scroll the page (short viewport so the page can scroll)
+    await page.setViewportSize({ width: 390, height: 420 });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.focus('#wheel-hour'); await page.keyboard.press('End'); await settles('18:30');
+    await page.waitForTimeout(500);
+    await drag('#wheel-hour', 4);                      // already at the last value: nothing left to scroll inside
+    await page.waitForTimeout(300);
+    const pageY1 = await page.evaluate(() => window.scrollY);
+    { const b = await page.locator('.column .user-card').first().boundingBox(); await cdp.send('Input.synthesizeScrollGesture', { x: b.x + 100, y: b.y + 10, yDistance: -150, gestureSourceType: 'touch', speed: 600 }); }
+    const pageY2 = await page.evaluate(() => window.scrollY);
+    check('dragging on the digits does not scroll the page (the same drag elsewhere does)', pageY1 === 0 && pageY2 > 50, `${pageY1} ${pageY2}`);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.focus('#wheel-hour'); for (let k = 0; k < 5; k++) await page.keyboard.press('ArrowUp');
+    check('back to 13:30', await settles('13:30') && await saves('13:30'));
+
     await page.click('#bc-toggle');
     st = await dbSettles((v) => v.backcountry === true);
-    check('backcountry toggle keeps the time (changing gear is not setting a status)', st.backcountry === true && st.laterTime === '13:30', JSON.stringify(st));
+    check('backcountry toggle keeps the time (changing gear is not changing status)', st.backcountry === true && st.laterTime === '13:30', JSON.stringify(st));
+    check('tap targets >= 44px on the row (dot, BC, x is 30x44)', (await smallTapTargets(page)).length === 0, (await smallTapTargets(page)).join('; '));
     check('own row is not duplicated in the board list', !(await boardNames(page)).includes('Ben M.'));
-    await page.click('#time-adjust');
+    t0 = await ti();
+    check('with a saved time and BC on the row is still one line at 390px', t0.oneLine && await page.evaluate(() => document.documentElement.scrollWidth <= 390), `row ${t0.rowHeight}px`);
     await shot(page, '4_signed_in_board.png');
-    await shot2x('15_one_tap_row.png');
+    await shot2x('18_inline_time.png');
 
-    // No set time, then the ghost is offered again by tapping Later
-    await page.click('#time-adjust');
-    await page.check('#no-time-checkbox');
+    // the small x removes the time; the suggestion comes back, faded
+    await page.click('#time-clear');
     st = await dbSettles((v) => !('laterTime' in v));
-    check('time is optional: later saved with no laterTime (backcountry kept)', st.status === 'later' && !('laterTime' in st) && st.backcountry === true, JSON.stringify(st));
-    check('own row, Later with no time: no time and no ghost shown', !(await page.$('#me-card .flap')) && !(await page.$('#ghost-time')) && (await page.textContent('#me-card .user-name')) === 'Ben M.'
-        && await page.$eval('#me-card', (c) => c.querySelector('.status-indicator.later') !== null));
-    await shot(page, '5_later_no_time_blank.png');
-    await page.click('.status-btn[data-status=later]');
-    await page.waitForSelector('#ghost-time');
-    check('tapping Later again (no time set) offers the ghost time again and closes the wheels', await page.$eval('#later-picker', (e) => e.hidden) && !('laterTime' in (await myStatus())));
+    t0 = await ti();
+    check('the small x removes the time: saved as plain Later (backcountry kept), suggestion faded again', st.status === 'later' && !('laterTime' in st) && st.backcountry === true && t0.ghost && !t0.clear && t0.value === '12:15', JSON.stringify([st, t0]));
+    await shot(page, '5_later_no_time.png');
     // the suggestion follows Jackson's clock and stays inside 06:00-18:45
-    const ghostAt = async (hh, mm) => { await setClock(page, new Date(denverInstant(today, hh, mm).getTime() + 30000)); return page.$eval('#ghost-time', (g) => g.dataset.time); };
-    check('ghost clamps up to 06:00 (03:00 in Jackson)', (await ghostAt(3, 0)) === '06:00');
-    check('ghost clamps down to 18:45 (20:10 in Jackson)', (await ghostAt(20, 10)) === '18:45');
-    check('on the quarter hour the ghost is the next one (12:15 -> 12:30)', (await ghostAt(12, 15)) === '12:30', await ghostAt(12, 15));
+    const ghostAt = async (hh, mm) => { await setClock(page, new Date(denverInstant(today, hh, mm).getTime() + 30000)); await page.waitForTimeout(250); return tp(); };
+    check('suggestion clamps up to 06:00 (03:00 in Jackson)', (await ghostAt(3, 0)) === '06:00', await tp());
+    check('suggestion clamps down to 18:45 (20:10 in Jackson)', (await ghostAt(20, 10)) === '18:45');
+    check('on the quarter hour the suggestion is the next one (12:15 -> 12:30)', (await ghostAt(12, 15)) === '12:30', await tp());
     await setClock(page, NOON07);
+    await page.waitForTimeout(400);
+    check('none of that was saved', !('laterTime' in (await myStatus())) && (await tp()) === '12:15');
+    // accept by scrolling
+    await spin('#wheel-minute', 1);
+    check('scrolling the faded digits accepts and saves in one go (12:15 -> 12:30)', await settles('12:30') && await saves('12:30') && !(await ti()).ghost, await tp());
 
-    // Skiing
-    await page.click('.status-btn[data-status=skiing]');
-    await page.waitForSelector('#me-card .status-indicator.skiing');
+    // Skiing again (two taps: later -> working -> skiing)
+    await dotTo(page, 'skiing');
     const skiing = await dbSettles((v) => v.status === 'skiing');
-    check('switching to skiing drops laterTime and backcountry, ghost gone', skiing.status === 'skiing' && !('laterTime' in skiing) && skiing.backcountry === false && !(await page.$('#ghost-time')), JSON.stringify(skiing));
+    check('moving on to skiing drops laterTime and backcountry; time digits gone', skiing.status === 'skiing' && !('laterTime' in skiing) && skiing.backcountry === false && !(await vis('#time-inline')), JSON.stringify(skiing));
     check('own Skiing row shows the "ago" text again', /^(Just now|\d+[mh] ago)$/.test(await page.textContent('#me-card .last-updated')));   // clock is faked here, so the exact age varies
 
     // =====================================================================
@@ -540,7 +512,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null) 
     await page.waitForSelector('#me-card .user-name');
     await page.waitForTimeout(1500);
     check('profile read denied, name known on this device: row and buttons stay, no error, no name prompt, no sign-in prompt',
-        (await page.textContent('#me-card .user-name')) === 'Benny' && await page.isVisible('.status-btn[data-status=skiing]') && await noSheet()
+        (await page.textContent('#me-card .user-name')) === 'Benny' && await page.isVisible('#status-dot') && await noSheet()
         && !/PROFILE|SIGN IN/.test(await page.textContent('#me-card')));
     await page.evaluate(() => localStorage.removeItem('skistatus.profile'));
     await page.reload();
@@ -559,13 +531,18 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null) 
     await page.evaluate(() => localStorage.removeItem('skistatus.wheelHint'));
     await page.reload();
     await page.waitForSelector('#me-card .user-name');
-    await page.click('.status-btn[data-status=later]');
-    await page.click('#ghost-time');
-    await page.click('#time-adjust');
-    await page.waitForTimeout(100);
-    check('prefers-reduced-motion: wheels open with no hint animation', await page.$eval('#later-picker', (e) => !e.hidden)
+    await page.evaluate(() => localStorage.removeItem('skistatus.dotHint'));
+    await page.reload();
+    await page.waitForSelector('#me-card .user-name');
+    await page.waitForSelector('.column .user-card');
+    await dotTo(page, 'later');
+    await page.waitForTimeout(150);
+    check('prefers-reduced-motion: digits appear with no hint animation, and the dot does not pulse', await page.$eval('#time-inline', (e) => e.getClientRects().length > 0)
         && (await page.$$eval('.wheel', (w) => w.some((x) => x.classList.contains('hint')))) === false
-        && await page.$eval('#wheel-hour .selected', (e) => getComputedStyle(e).animationName === 'none') && await page.evaluate(() => localStorage.getItem('skistatus.wheelHint') === null));
+        && await page.$eval('#wheel-hour .selected', (e) => getComputedStyle(e).animationName === 'none') && await page.evaluate(() => localStorage.getItem('skistatus.wheelHint') === null)
+        && !(await page.$eval('#status-dot', (b) => b.classList.contains('pulse'))) && await page.evaluate(() => localStorage.getItem('skistatus.dotHint') === null));
+    await page.click('#wheel-minute');
+    await dbSettles((v) => typeof v.laterTime === 'string');
     await page.emulateMedia({ reducedMotion: null });
     await page.waitForTimeout(600);
     await page.evaluate(() => localStorage.removeItem('skistatus.board'));
@@ -574,14 +551,14 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null) 
     await page.waitForSelector('.column .user-card');
     // the kept copy reappears once live data has arrived (the clock is moved only after that)
     await page.waitForFunction(() => localStorage.getItem('skistatus.board') !== null);
-    check('after a reload a Later status keeps its saved time and shows no ghost', !!(await page.$('#time-adjust')) && !(await page.$('#ghost-time')));
+    check('after a reload a Later status shows its saved time, solid', await page.$eval('#time-inline', (t) => t.getClientRects().length > 0 && !t.classList.contains('ghost')));
 
     // Just after midnight in Jackson
     await setClock(page, denverInstant(tomorrow, 0, 0));
     await page.waitForFunction(() => document.querySelectorAll('.column .user-card').length === 0 && document.getElementById('board-message').textContent !== 'Loading...', null, { timeout: 10000 }).catch(() => {});
     check('Jackson date rollover: board empties without a reload', (await page.textContent('#board-message')) === 'No one has posted today.', await page.textContent('#board-message') + '|' + await page.textContent('#me-card'));
-    check('own row resets to NOT SET after rollover, no button selected, no ghost', (await page.textContent('#me-card')).includes('NOT SET')
-        && (await page.$$('.status-btn.selected')).length === 0 && !(await page.$('#ghost-time')) && !(await page.$('#time-adjust')));
+    check('own row resets after rollover: empty dot, TAP THE DOT, no time digits', (await page.textContent('#me-card .me-hint')) === 'TAP THE DOT'
+        && await page.$eval('#status-dot .status-indicator', (d) => d.classList.contains('none')) && !(await page.$eval('#time-inline', (t) => t.getClientRects().length > 0)));
     await setClock(page, new Date());
 
     // Sign out: only through settings, and only after a confirmation
@@ -638,9 +615,9 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null) 
     await sk.fill('#name-input', 'Skewed');
     await sk.click('#name-save-btn');
     await sk.waitForSelector('#name-modal', { state: 'hidden' });
-    await sk.click('.status-btn[data-status=working]');
+    await dotTo(sk, 'working');
     await sk.waitForSelector('#me-card .status-indicator.working');
-    await sk.waitForTimeout(500);
+    await sk.waitForTimeout(1800);      // the save follows ~800ms after the last tap
     const skUid = await dbGet('names/skewed');
     check('device clock 2 days fast: status is stamped with the real Jackson date', (await dbGet(`statuses/${skUid}/date`)) === denverDate(new Date()), await dbGet(`statuses/${skUid}/date`));
     await skew.close();
@@ -950,7 +927,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null) 
         await shot(pg, '14d_onboard_app_done.png');
         await pg.click('#ob-primary');
         k = await card(pg);
-        check('SEE THE BOARD lands on the board with your row pinned and the time suggestion waiting', !k.open && k.saved.done === true && (await pg.textContent('#me-card .user-name')) === 'Newbie' && !!(await pg.$('#ghost-time')));
+        check('SEE THE BOARD lands on the board with your row pinned and the time suggestion waiting', !k.open && k.saved.done === true && (await pg.textContent('#me-card .user-name')) === 'Newbie' && await pg.$eval('#time-inline', (t) => t.getClientRects().length > 0 && t.classList.contains('ghost')));
         await pg.reload();
         await pg.waitForSelector('#me-card .user-name');
         check('finished flow is remembered: not shown again', !(await card(pg)).open);
@@ -1010,9 +987,8 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null) 
         await pg.waitForSelector('#me-card .user-name');
         await pg.waitForTimeout(800);
         check('second device, same account: name already there, the name sheet never appears', (await pg.textContent('#me-card .user-name')) === 'Benny' && !nameSheetSeen);
-        await pg.click('.status-btn[data-status=skiing]');
-        await pg.waitForSelector('#me-card .status-indicator.skiing');
-        await pg.waitForTimeout(600);
+        await dotTo(pg, 'skiing');
+        await pg.waitForTimeout(1600);
 
         // Instant open: the last-seen board is kept on the device
         const kept = await pg.evaluate(() => JSON.parse(localStorage.getItem('skistatus.board')));
@@ -1027,10 +1003,10 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null) 
         await pg.waitForTimeout(1500);
         const painted = { names: await boardNames(pg), msg: await pg.$eval('#board-message', (m) => (m.hidden ? '' : m.textContent)), me: await pg.textContent('#me-card') };
         check('database unreachable: board is painted from the kept copy, never "Loading..." or blank', JSON.stringify(painted.names) === JSON.stringify(before) && painted.msg === '' && before.length >= 4, JSON.stringify(painted));
-        check('database unreachable: still signed in, own row and one-tap buttons shown, no sign-in prompt', /^Benny/.test(painted.me) && await pg.isVisible('.status-btn[data-status=working]')
+        check('database unreachable: still signed in, own row and its dot shown, no sign-in prompt', /^Benny/.test(painted.me) && await pg.isVisible('#status-dot')
             && await pg.$eval('#me-card .status-indicator', (d) => d.classList.contains('skiing')) && await pg.$$eval('.modal', (m) => m.every((x) => !x.classList.contains('active'))));
-        await pg.click('.status-btn[data-status=working]');
-        check('one tap while the database is unreachable shows on the row straight away', await pg.$eval('#me-card .status-indicator', (d) => d.classList.contains('working')));
+        await pg.click('#status-dot');
+        check('a tap while the database is unreachable shows on the row straight away', await pg.$eval('#me-card .status-indicator', (d) => d.classList.contains('later')));
         // a kept copy from an earlier day is never shown
         await pg.evaluate((y) => {
             const k = JSON.parse(localStorage.getItem('skistatus.board'));
@@ -1041,7 +1017,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null) 
         await pg.waitForSelector('#me-card');
         await pg.waitForTimeout(800);
         check('kept copy from a past Jackson date: none of its rows are shown', (await boardNames(pg)).length === 0 && (await pg.textContent('#board-message')) === 'Loading...'
-            && (await pg.textContent('#me-card')).includes('NOT SET'));
+            && (await pg.textContent('#me-card .me-hint')) === 'TAP THE DOT' && await pg.$eval('#me-card .me-hint', (h) => h.getClientRects().length > 0));
         await c.unrouteAll({ behavior: 'ignoreErrors' });
         await pg.reload();
         await pg.waitForSelector('.column .user-card');
@@ -1058,7 +1034,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null) 
             && (await boardNames(pg)).includes('Marko') && /^Benny/.test(await pg.textContent('#me-card').catch(() => '')));
         if (offlineOk) {
             const t0 = Date.now();
-            await pg.click('.status-btn[data-status=later]');
+            await dotTo(pg, 'later').catch(() => {});
             const changed = await pg.waitForSelector('#me-card .status-indicator.later', { timeout: 5000 }).then(() => true, () => false);
             check('offline one-tap: row changes (within a second)', changed && Date.now() - t0 < 1000, `${Date.now() - t0}ms`);
             check('offline: no sign-in prompt, no reload prompt', await pg.$$eval('.modal', (m) => m.every((x) => !x.classList.contains('active'))) && !/reload|sign in/i.test(await pg.innerText('body')), (await pg.innerText('body')).slice(0, 200));
