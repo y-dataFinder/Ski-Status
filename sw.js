@@ -3,7 +3,7 @@
 // Firebase (database, auth, SDK) and font requests are cross-origin and are never
 // intercepted or cached here.
 
-const CACHE = 'skistatus-shell-v1';
+const CACHE = 'skistatus-shell-v2';
 const SHELL = [
     './',
     './index.html',
@@ -44,10 +44,13 @@ self.addEventListener('fetch', (event) => {
     }
 
     // HTML / JS / CSS / manifest: network first so updates land on the next load,
-    // falling back to the cached copy when offline. Query strings (e.g. sign-in link
-    // parameters) are ignored for cache lookups and never stored.
+    // falling back to the cached copy when offline. Query strings (e.g. ?emulator=1) are
+    // ignored for cache lookups and never stored.
+    // cache: 'no-cache' makes the browser revalidate with the server instead of trusting
+    // its own HTTP cache (GitHub Pages lets files be reused for ~10 minutes), so a deploy
+    // never arrives as a mix of old and new files.
     event.respondWith(
-        fetch(request)
+        fetch(request, { cache: 'no-cache' })
             .then((response) => {
                 if (response.ok && !url.search) {
                     const copy = response.clone();

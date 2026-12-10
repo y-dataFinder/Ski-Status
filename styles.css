@@ -228,6 +228,14 @@ h1 {
     justify-content: center;
     font-size: 22px;
     letter-spacing: 3px;
+    text-align: center;
+}
+
+.me-card.cta.error {
+    border-color: #ff0000;
+    color: #ff0000;
+    font-size: 18px;
+    letter-spacing: 1px;
 }
 
 /* Board Columns */
@@ -441,8 +449,7 @@ body.has-hint {
 }
 
 /* font-size must stay >= 16px or iOS Safari zooms the page on focus */
-.modal-content input[type="text"],
-.modal-content input[type="email"] {
+.modal-content input[type="text"] {
     width: 100%;
     padding: 12px;
     min-height: 48px;
@@ -458,18 +465,9 @@ body.has-hint {
     appearance: none;
 }
 
-.modal-content input[type="text"]:focus,
-.modal-content input[type="email"]:focus {
+.modal-content input[type="text"]:focus {
     outline: none;
     border-color: #00ff00;
-}
-
-.divider {
-    text-align: center;
-    color: #888888;
-    font-size: 18px;
-    letter-spacing: 2px;
-    margin: 16px 0;
 }
 
 .sheet-hint {

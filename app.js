@@ -5,7 +5,6 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/12.19.0/fireba
 import {
     getAuth, setPersistence, browserLocalPersistence, onAuthStateChanged, connectAuthEmulator,
     GoogleAuthProvider, signInWithPopup, signOut,
-    sendSignInLinkToEmail, isSignInWithEmailLink, signInWithEmailLink,
 } from 'https://www.gstatic.com/firebasejs/12.19.0/firebase-auth.js';
 import {
     getDatabase, connectDatabaseEmulator, ref, onValue, get, set, update, serverTimestamp,
@@ -37,8 +36,8 @@ const BOARD_TZ = 'America/Denver';          // "today" is Jackson's date, not th
 const STATUSES = ['skiing', 'working', 'later'];
 const HOUR_MIN = 6, HOUR_MAX = 18;          // Skiing Later picker range (24h)
 const MINUTE_STEP = 15;
-const NAME_RE = /^[A-Za-z0-9 .'-]{1,20}$/;
-const EMAIL_KEY = 'skistatus.emailForSignIn';
+// Words of letters / digits / . ' - separated by single spaces (same pattern as the rules).
+const NAME_RE = /^[A-Za-z0-9.'-]+( [A-Za-z0-9.'-]+)*$/;
 const IOS_HINT_KEY = 'skistatus.iosHintDismissed';
 
 // ---------------------------------------------------------------------------
@@ -56,7 +55,7 @@ if (EMULATOR) {
     connectDatabaseEmulator(db, '127.0.0.1', 9000);
 }
 // Stay signed in across visits (survives closing the tab / the installed app).
-const persistenceReady = setPersistence(auth, browserLocalPersistence).catch(() => {});
+setPersistence(auth, browserLocalPersistence).catch(() => {});
 
 // ---------------------------------------------------------------------------
 // Environment detection
@@ -78,8 +77,12 @@ let user = null;            // Firebase auth user, or null
 let authReady = false;      // has the first auth state arrived?
 let profile = null;         // { name, nameKey } for the signed-in user
 let profileLoaded = false;
+let profileError = false;   // own profile could not be read
 let statuses = {};          // everything under /statuses, keyed by uid
 let statusesLoaded = false;
+let names = {};             // everything under /names: nameKey -> uid
+let namesLoaded = false;
+let serverOffset = 0;       // server clock minus this device's clock, in ms
 let boardError = '';
 let lastRenderedDate = '';
 let prevSignatures = new Map();   // uid -> status signature, so only changed rows flip
@@ -96,22 +99,26 @@ const column1 = $('column-1');
 const column2 = $('column-2');
 
 // ---------------------------------------------------------------------------
-// Date / time helpers (always America/Denver)
+// Date / time helpers (always America/Denver, always the server's clock)
 // ---------------------------------------------------------------------------
+
+// A phone with the wrong date or time must not post into (or look at) the wrong day, so
+// "now" is this device's clock corrected by the offset Firebase reports.
+const serverNow = () => Date.now() + serverOffset;
 
 const denverFormat = new Intl.DateTimeFormat('en-US', {
     timeZone: BOARD_TZ, year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 });
 
-function denverParts(date = new Date()) {
+function denverParts(date = new Date(serverNow())) {
     const parts = {};
     for (const p of denverFormat.formatToParts(date)) parts[p.type] = p.value;
     return parts;
 }
 
 // "YYYY-MM-DD" in Jackson, whatever the viewer's own clock/timezone says.
-function denverToday(date = new Date()) {
+function denverToday(date) {
     const p = denverParts(date);
     return `${p.year}-${p.month}-${p.day}`;
 }
@@ -119,7 +126,7 @@ function denverToday(date = new Date()) {
 const pad2 = (n) => String(n).padStart(2, '0');
 
 // Next quarter hour in Jackson, clamped to the picker's range.
-function defaultLaterTime(date = new Date()) {
+function defaultLaterTime(date) {
     const p = denverParts(date);
     let total = Number(p.hour) * 60 + Number(p.minute);
     total = (Math.floor(total / MINUTE_STEP) + 1) * MINUTE_STEP;
@@ -129,7 +136,7 @@ function defaultLaterTime(date = new Date()) {
 
 function formatAgo(timestamp) {
     if (typeof timestamp !== 'number') return '';
-    const mins = Math.floor((Date.now() - timestamp) / 60000);
+    const mins = Math.floor((serverNow() - timestamp) / 60000);
     if (mins < 1) return 'Just now';
     if (mins < 60) return `${mins}m ago`;
     return `${Math.floor(mins / 60)}h ago`;
@@ -184,9 +191,11 @@ function indicator(entry) {
 
 const signatureOf = (entry) => `${entry.status}|${entry.laterTime || ''}|${entry.backcountry ? 1 : 0}`;
 
-// The right-hand side of a row: "LATER 13:30" in flaps, otherwise how long ago it was set.
+// The right-hand side of a row: "LATER 13:30" in flaps; nothing for Skiing Later with no
+// time; otherwise how long ago it was set.
 function statusDetail(uid, entry, signatures) {
-    if (entry.status === 'later' && entry.laterTime) {
+    if (entry.status === 'later') {
+        if (!entry.laterTime) return '';
         const changed = prevSignatures.get(uid) !== signatures.get(uid);
         return flap(`LATER ${entry.laterTime}`, changed);
     }
@@ -202,7 +211,7 @@ function userCard(uid, entry, signatures) {
     const name = document.createElement('span');
     name.className = 'user-name';
     name.textContent = entry.name;
-    card.append(indicator(entry), name, statusDetail(uid, entry, signatures));
+    card.append(indicator(entry), name, statusDetail(uid, entry, signatures));   // '' appends nothing visible
     return card;
 }
 
@@ -219,6 +228,10 @@ function renderMe(mine, signatures) {
         card.classList.add('cta');
         card.textContent = 'SIGN IN TO POST';
         card.addEventListener('click', openAuthSheet);
+    } else if (profileError) {
+        card.classList.add('cta', 'error');
+        card.textContent = "CAN'T LOAD YOUR PROFILE - TAP TO RETRY";
+        card.addEventListener('click', watchProfile);
     } else if (!profileLoaded) {
         return;
     } else if (!profile) {
@@ -250,8 +263,11 @@ function render() {
 
     // Only statuses stamped with today's Jackson date are on the board. Nothing is ever
     // wiped: yesterday's entries just stop matching.
-    const todays = Object.entries(statuses).filter(([, s]) =>
-        s && typeof s === 'object' && s.date === today && typeof s.name === 'string' && STATUSES.includes(s.status));
+    // A row must also hold the reservation for the name it shows (/names), so two people
+    // can never appear under the same name. The rules enforce this too.
+    const todays = Object.entries(statuses).filter(([uid, s]) =>
+        s && typeof s === 'object' && s.date === today && typeof s.name === 'string' && STATUSES.includes(s.status)
+        && names[nameKeyOf(s.name)] === uid);
     const signatures = new Map(todays.map(([uid, s]) => [uid, signatureOf(s)]));
 
     const mineEntry = user ? todays.find(([uid]) => uid === user.uid) : null;
@@ -270,7 +286,7 @@ function render() {
 
     let message = '';
     if (boardError) message = boardError;
-    else if (!statusesLoaded) message = 'Loading...';
+    else if (!statusesLoaded || !namesLoaded) message = 'Loading...';
     else if (todays.length === 0) message = 'No one has posted today.';
     boardMessage.textContent = message;
     boardMessage.hidden = !message;
@@ -308,22 +324,12 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet
 // ---------------------------------------------------------------------------
 
 const authMessage = $('auth-message');
-const emailInput = $('email-input');
 const googleBtn = $('google-btn');
-const emailBtn = $('email-btn');
-let confirmingEmailLink = false;   // true when an email link was opened on a device that didn't request it
-
-const IN_APP_MESSAGE = "Google sign-in doesn't work inside this app's browser. Use the email link, or open this page in Safari or Chrome.";
 
 function openAuthSheet() {
-    setMessage(authMessage, IN_APP_BROWSER ? IN_APP_MESSAGE : '');
+    // Google refuses to sign in inside embedded browsers (links opened in Instagram etc).
+    setMessage(authMessage, IN_APP_BROWSER ? 'Open in Safari or Chrome to sign in with Google.' : '');
     googleBtn.disabled = IN_APP_BROWSER;
-    googleBtn.hidden = confirmingEmailLink;
-    document.querySelector('#auth-modal .divider').hidden = confirmingEmailLink;
-    document.querySelector('label[for="email-input"]').textContent =
-        confirmingEmailLink ? 'Confirm your email to finish signing in:' : 'Email me a sign-in link:';
-    emailBtn.textContent = confirmingEmailLink ? 'Finish sign-in' : 'Send link';
-    emailBtn.disabled = false;
     openSheet($('auth-modal'));
 }
 
@@ -339,101 +345,19 @@ googleBtn.addEventListener('click', () => {
             || code === 'auth/user-cancelled') return;
         if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment'
             || code === 'auth/web-storage-unsupported') {
-            setMessage(authMessage, 'The Google sign-in popup was blocked. Use the email link, or open this page in Safari or Chrome.');
+            setMessage(authMessage, 'The sign-in popup was blocked. Allow popups for this site, or open it in Safari or Chrome.');
         } else if (code === 'auth/unauthorized-domain') {
             setMessage(authMessage, "This site isn't authorised for sign-in yet (Firebase console, Authorized domains).");
         } else if (code === 'auth/operation-not-allowed') {
-            setMessage(authMessage, "Google sign-in isn't switched on yet. Try the email link.");
+            setMessage(authMessage, "Google sign-in isn't switched on yet (Firebase console).");
         } else if (code === 'auth/network-request-failed') {
             setMessage(authMessage, 'No connection. Try again.');
         } else {
             console.error('Google sign-in failed:', err);
-            setMessage(authMessage, 'Google sign-in failed. Try the email link.');
+            setMessage(authMessage, 'Sign-in failed. Try again.');
         }
     });
 });
-
-const pageUrl = () => location.origin + location.pathname + (EMULATOR ? '?emulator=1' : '');
-
-$('email-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const email = emailInput.value.trim();
-    if (!/^\S+@\S+\.\S+$/.test(email)) {
-        setMessage(authMessage, 'Enter your email address.');
-        return;
-    }
-    if (confirmingEmailLink) {
-        completeEmailLink(email);
-        return;
-    }
-    emailBtn.disabled = true;
-    setMessage(authMessage, 'Sending...');
-    try {
-        await sendSignInLinkToEmail(auth, email, { url: pageUrl(), handleCodeInApp: true });
-        // Remembered so the link can finish sign-in without asking again on this device.
-        localStorage.setItem(EMAIL_KEY, email);
-        setMessage(authMessage, `Link sent to ${email}. Open it on this device. Check spam if it's not there.`, true);
-    } catch (err) {
-        const code = err && err.code;
-        if (code === 'auth/invalid-email' || code === 'auth/missing-email') {
-            setMessage(authMessage, "That email address doesn't look right.");
-        } else if (code === 'auth/quota-exceeded') {
-            setMessage(authMessage, "Today's email-link limit is used up. Use Google, or try again tomorrow.");
-        } else if (code === 'auth/operation-not-allowed') {
-            setMessage(authMessage, "Email link sign-in isn't switched on yet. Try Google.");
-        } else if (code === 'auth/unauthorized-continue-uri' || code === 'auth/unauthorized-domain') {
-            setMessage(authMessage, "This site isn't authorised for sign-in yet (Firebase console, Authorized domains).");
-        } else if (code === 'auth/network-request-failed') {
-            setMessage(authMessage, 'No connection. Try again.');
-        } else {
-            console.error('Sending sign-in link failed:', err);
-            setMessage(authMessage, "Couldn't send the link. Try again.");
-        }
-    } finally {
-        emailBtn.disabled = false;
-    }
-});
-
-async function completeEmailLink(email) {
-    emailBtn.disabled = true;
-    try {
-        await persistenceReady;
-        await signInWithEmailLink(auth, email, location.href);
-        localStorage.removeItem(EMAIL_KEY);
-        confirmingEmailLink = false;
-        // Drop the one-time code from the address bar.
-        history.replaceState(null, '', pageUrl());
-        closeSheets();
-    } catch (err) {
-        const code = err && err.code;
-        confirmingEmailLink = code === 'auth/invalid-email';
-        if (confirmingEmailLink) {
-            openAuthSheet();
-            setMessage(authMessage, "That isn't the email this link was sent to.");
-        } else {
-            history.replaceState(null, '', pageUrl());
-            openAuthSheet();
-            setMessage(authMessage, code === 'auth/invalid-action-code' || code === 'auth/expired-action-code'
-                ? 'That sign-in link has expired or was already used. Send a new one.'
-                : "Couldn't finish signing in. Send a new link.");
-            if (!['auth/invalid-action-code', 'auth/expired-action-code'].includes(code)) console.error(err);
-        }
-    } finally {
-        emailBtn.disabled = false;
-    }
-}
-
-function handleEmailLinkOnLoad() {
-    if (!isSignInWithEmailLink(auth, location.href)) return;
-    const email = localStorage.getItem(EMAIL_KEY);
-    if (email) {
-        completeEmailLink(email);
-    } else {
-        // Link opened on a different device/browser than the one that asked for it.
-        confirmingEmailLink = true;
-        openAuthSheet();
-    }
-}
 
 $('auth-cancel-btn').addEventListener('click', closeSheets);
 $('sign-out-btn').addEventListener('click', () => signOut(auth));
@@ -463,7 +387,7 @@ $('name-form').addEventListener('submit', async (e) => {
     if (!user) return;
     const uid = user.uid;
     const name = cleanName(nameInput.value);
-    if (!NAME_RE.test(name) || !/[A-Za-z0-9]/.test(name)) {
+    if (name.length > 20 || !NAME_RE.test(name) || !/[A-Za-z0-9]/.test(name)) {
         setMessage(nameMessage, "1-20 characters: letters, numbers, spaces and . - ' only.");
         return;
     }
@@ -483,7 +407,8 @@ $('name-form').addEventListener('submit', async (e) => {
                 return;
             }
             if (!holder) updates[`names/${key}`] = uid;
-            if (profile && profile.nameKey) updates[`names/${profile.nameKey}`] = null;
+            // Release the old name, but only if it really is ours.
+            if (profile && profile.nameKey && names[profile.nameKey] === uid) updates[`names/${profile.nameKey}`] = null;
         }
         if (statuses[uid]) updates[`statuses/${uid}/name`] = name;
         await update(ref(db), updates);
@@ -623,6 +548,21 @@ onValue(ref(db, 'statuses'), (snapshot) => {
     render();
 });
 
+onValue(ref(db, 'names'), (snapshot) => {
+    names = snapshot.val() || {};
+    namesLoaded = true;
+    render();
+}, (err) => {
+    console.error('Names listener error:', err);
+    boardError = "Can't load the board. Reload to try again.";
+    render();
+});
+
+onValue(ref(db, '.info/serverTimeOffset'), (snapshot) => {
+    serverOffset = Number(snapshot.val()) || 0;
+    render();
+});
+
 // ".info/connected" is false for a moment on every page load, so only say "offline"
 // if it stays false for a few seconds.
 let offlineTimer = null;
@@ -635,33 +575,41 @@ onValue(ref(db, '.info/connected'), (snapshot) => {
     }
 });
 
+function watchProfile() {
+    if (unsubscribeProfile) { unsubscribeProfile(); unsubscribeProfile = null; }
+    if (!user) return;
+    profileError = false;
+    unsubscribeProfile = onValue(ref(db, `profiles/${user.uid}`), (snapshot) => {
+        profile = snapshot.val();
+        profileLoaded = true;
+        profileError = false;
+        render();
+        // First sign-in: ask for a board name straight away.
+        if (!profile && !$('name-modal').classList.contains('active')) openNameSheet();
+    }, (err) => {
+        // Without this the signed-in user would just see nothing where their row should be.
+        console.error('Profile listener error:', err);
+        profileError = true;
+        render();
+    });
+}
+
 onAuthStateChanged(auth, (nextUser) => {
     user = nextUser;
     authReady = true;
     profile = null;
     profileLoaded = false;
-    if (unsubscribeProfile) { unsubscribeProfile(); unsubscribeProfile = null; }
-
+    profileError = false;
     if (user) {
         if ($('auth-modal').classList.contains('active')) closeSheets();
-        unsubscribeProfile = onValue(ref(db, `profiles/${user.uid}`), (snapshot) => {
-            profile = snapshot.val();
-            profileLoaded = true;
-            render();
-            // First sign-in: ask for a board name straight away.
-            if (!profile && !$('name-modal').classList.contains('active')) openNameSheet();
-        }, (err) => {
-            console.error('Profile listener error:', err);
-        });
     } else {
-        // Signed out: the name and status sheets no longer apply (the sign-in sheet may stay).
+        // Signed out: the name and status sheets no longer apply.
         $('name-modal').classList.remove('active');
         $('status-modal').classList.remove('active');
     }
+    watchProfile();
     render();
 });
-
-handleEmailLinkOnLoad();
 
 // Keep "today" honest: re-check when the tab comes back, and on a slow tick so the board
 // empties itself when the date rolls over in Jackson (the tick also refreshes "5m ago").
