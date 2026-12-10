@@ -737,22 +737,37 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     const UA_IOS26 = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1';
     const UA_IOS17 = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
     const UA_IOS_NOVERSION = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Safari/604.1';
-    // The iPhone HOW card: the row of big icons, its notes, and the arrow.
+    // The iPhone HOW card: the one big instruction, the small later steps, the big arrow, the quiet links.
     const how = (pg) => pg.evaluate(() => {
-        const w = document.querySelector('.ob-how-wrap');
+        const w = document.querySelector('.ob-how');
         if (!w) return null;
-        const steps = [...w.querySelectorAll('.ob-how-step')], a = document.querySelector('#ob-arrow svg').getBoundingClientRect();
-        const notes = [...w.querySelectorAll('.ob-how-note')];
-        return { labels: steps.map((x) => x.querySelector('.ob-how-label').textContent.trim()).join('|'),
-            iconSize: Math.min(...steps.map((x) => x.querySelector('.ob-how-icon').getBoundingClientRect().width)), labelSize: parseFloat(getComputedStyle(steps[0].querySelector('.ob-how-label')).fontSize),
-            oneRow: new Set(steps.map((x) => Math.round(x.getBoundingClientRect().top))).size === 1, chevrons: w.querySelectorAll('.ob-how-next').length,
-            notes: notes.map((n) => n.textContent).join('|'), noteSizes: notes.map((n) => parseFloat(getComputedStyle(n).fontSize)).join(),
-            lowest: Math.max(...[...steps, ...notes].map((e) => e.getBoundingClientRect().bottom)), half: innerHeight / 2,
-            alreadyTop: document.getElementById('ob-note').getBoundingClientRect().top,
-            arrow: { cls: document.getElementById('ob-arrow').className, right: innerWidth - a.right, top: a.top, bottom: innerHeight - a.bottom, mid: Math.abs((a.left + a.right) / 2 - innerWidth / 2),
-                dur: getComputedStyle(document.querySelector('#ob-arrow svg')).animationDuration },
-            moving: document.getAnimations().filter((x) => x.animationName !== 'ob-bounce' && x.playState === 'running').length,
-            phoneMock: document.querySelectorAll('.sim, .ob-demo, .ob-loop, .ob-caption, .ob-next').length };
+        const box = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height }; };
+        const s1 = w.querySelector('.ob-step1');
+        const text = w.querySelector('.ob-step1-text').getBoundingClientRect();
+        const p = w.querySelector('.ob-point'), head = box(p.querySelector('.ob-point-head')), line = box(p.querySelector('.ob-point-line'));
+        const dots = w.querySelector('.ob-safari-dots'), added = document.getElementById('ob-added'), exit = document.getElementById('ob-exit');
+        const hits = (a, b) => a.l < b.r && a.r > b.l && a.t < b.b && a.b > b.t;
+        const all = { l: Math.min(head.l, line.l), t: Math.min(head.t, line.t), r: Math.max(head.r, line.r), b: Math.max(head.b, line.b) };
+        const texts = [...document.querySelectorAll('#onboard *')].filter((e) => e.children.length === 0 && e.textContent.trim() && e.getClientRects().length > 0 && !e.closest('.sr-only'));
+        return { step1: s1.textContent.replace(/\s+/g, ' ').trim(), step1Size: parseFloat(getComputedStyle(s1).fontSize), oneLine: text.height < parseFloat(getComputedStyle(s1).fontSize) * 1.8,
+            biggestText: Math.max(...texts.filter((e) => !s1.contains(e) && e !== s1).map((e) => parseFloat(getComputedStyle(e).fontSize))),
+            later: [...w.querySelectorAll('.ob-steps li')].map((li) => li.textContent.trim()).join('|'), laterSize: parseFloat(getComputedStyle(w.querySelector('.ob-steps')).fontSize),
+            lowest: w.querySelector('.ob-steps').getBoundingClientRect().bottom, half: innerHeight / 2,
+            dots: dots ? { bg: getComputedStyle(dots).backgroundColor, radius: getComputedStyle(dots).borderTopLeftRadius, border: getComputedStyle(dots).borderTopWidth, w: dots.getBoundingClientRect().width,
+                fill: getComputedStyle(dots.querySelector('svg')).color } : null,
+            shareGlyph: !!w.querySelector('.ob-step1 .ob-share-glyph svg'),
+            tappable: w.querySelectorAll('button, a, [role=button], [tabindex], [onclick]').length, boxes: [...w.querySelectorAll('*')].filter((e) => parseFloat(getComputedStyle(e).borderTopWidth) > 0).length,
+            pe: getComputedStyle(w).pointerEvents, cursor: getComputedStyle(s1).cursor,
+            point: { cls: p.className, anim: getComputedStyle(p).animationName, dur: getComputedStyle(p).animationDuration, stroke: parseFloat(getComputedStyle(p.querySelector('.ob-point-line path')).strokeWidth),
+                head, line, headFromRight: innerWidth - (head.l + head.r) / 2, headFromBottom: innerHeight - head.b, headFromTop: head.t, headMid: Math.abs((head.l + head.r) / 2 - innerWidth / 2),
+                startsAtText: line.l >= text.right - 60 && line.l <= text.right + 30, textMidY: text.top + text.height / 2, textTop: text.top, len: Math.max(line.h, line.w),
+                overLinks: hits(all, box(added)) || hits(all, box(exit)), overSteps: hits(all, box(w.querySelector('.ob-steps'))) },
+            added: { text: added.textContent, size: parseFloat(getComputedStyle(added).fontSize), color: getComputedStyle(added).color, top: added.getBoundingClientRect().top },
+            titleSize: parseFloat(getComputedStyle(document.getElementById('ob-title')).fontSize),
+            topBar: document.querySelector('.ob-top').getClientRects().length > 0, smallArrow: document.getElementById('ob-arrow').getClientRects().length > 0,
+            page: document.getElementById('onboard').innerText,
+            moving: document.getAnimations().filter((x) => x.animationName !== 'ob-point' && x.playState === 'running').length,
+            old: document.querySelectorAll('.sim, .ob-demo, .ob-how-step, .ob-how-icon, .ob-how-note, .ob-next').length };
     });
     // The WHY card: sample board and pitch.
     const why = (pg) => pg.evaluate(() => {
@@ -822,22 +837,27 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         check('iPhone Safari first visit: install flow takes over the whole screen before the board', k.open && k.covers && k.step === 'ios-install');
         check('no "N OF M" step counter anywhere on the card', !k.counter);
         let d = await how(pg);
-        check('older Safari (Version/18): TWO big icons in one row, "Tap Share" then "Add to Home Screen"; no three dots, no notes', k.title === 'ADD TO HOME SCREEN' && d.labels === 'Tap Share|Add to Home Screen'
-            && d.oneRow && d.iconSize >= 70 && d.labelSize <= 18 && d.chevrons === 1 && d.notes === '', JSON.stringify(d));
-        check('no phone mock, no loop, nothing moving but the arrow', d.phoneMock === 0 && d.moving === 0, JSON.stringify(d));
-        check('the real arrow bounces slowly at the bottom centre, where Share sits in older Safari', d.arrow.cls === 'ob-arrow bottom' && k.arrowAnim === 'ob-bounce' && d.arrow.dur === '1.8s' && d.arrow.mid < 30 && d.arrow.bottom < 60, JSON.stringify(d.arrow));
+        check('older Safari (Version/18): ONE dominant instruction "Tap Share below" with a bare Share glyph, then a small "2 Add to Home Screen"', d.step1 === 'Tap Share below' && d.shareGlyph && !d.dots
+            && d.later === '2Add to Home Screen' && d.step1Size >= 32 && d.step1Size > d.biggestText && d.laterSize <= 22 && d.oneLine, JSON.stringify(d));
+        check('nothing on the card competes: no I DID IT button, no Back, the title is a small grey label, old notes gone', k.primary === null && !k.back && !d.topBar && d.titleSize <= 18
+            && !/No three dots|Open as Web App|I DID IT/i.test(d.page) && d.old === 0 && !d.smallArrow, d.page);
+        check('the step graphics do not look or act tappable: no boxes, no buttons, taps pass through', d.tappable === 0 && d.boxes === 0 && d.pe === 'none' && d.cursor === 'default', JSON.stringify([d.tappable, d.boxes, d.pe, d.cursor]));
+        await pg.mouse.click(187, d.point.textMidY);
+        await pg.mouse.click(120, d.lowest - 10);
+        check('tapping the instruction or the steps does nothing', (await card(pg)).step === 'ios-install' && JSON.stringify((await card(pg)).saved) === JSON.stringify(k.saved));
+        check('a big bold arrow points straight down to the bottom centre, where Share sits in older Safari; slow bounce', d.point.cls === 'ob-point bottom' && d.point.anim === 'ob-point' && d.point.dur === '2.4s'
+            && d.point.stroke >= 8 && d.point.head.w >= 50 && d.point.len >= 100 && d.point.headMid < 6 && d.point.headFromBottom < 30 && !d.point.overLinks && !d.point.overSteps, JSON.stringify(d.point));
         check('the steps sit in the top half of the screen (the share sheet covers the bottom half)', d.lowest <= d.half, `${d.lowest} vs ${d.half}`);
-        check('no text instructions besides the icon labels', !k.sub);
-        check('"Already installed? Open SKISTATUS from your home screen." on the card', k.note.includes('Already installed? Open SKISTATUS from your home screen.'));
-        check('one "I DID IT" button; sign-in is not offered in the browser tab', k.primary === 'I DID IT' && !k.primaryDisabled && !k.googleOffered);
-        check('quiet "Just look at the board" exit; Back goes to the WHY screen', k.exit === 'Just look at the board' && k.back
+        check('small quiet link low on the page: "Added it? Open SKISTATUS from your home screen"', d.added.text === 'Added it? Open SKISTATUS from your home screen' && d.added.size <= 16
+            && d.added.color === 'rgb(136, 136, 136)' && d.added.top > d.half, JSON.stringify(d.added));
+        check('sign-in is not offered in the browser tab', !k.googleOffered);
+        check('quiet "Just look at the board" exit', k.exit === 'Just look at the board'
             && await pg.$eval('#ob-exit', (e) => getComputedStyle(e).color === 'rgb(136, 136, 136)' && parseFloat(getComputedStyle(e).fontSize) <= 16));
-        check('primary button is large and at the bottom (thumb reach)', k.primaryHeight >= 60 && k.primaryBottom < 110, `${k.primaryHeight} ${k.primaryBottom}`);
         check('fits a small iPhone (375x667) without scrolling', k.fits);
         check('tap targets >= 44px in the flow', (await obTargets(pg)).length === 0, (await obTargets(pg)).join());
-        await pg.click('#ob-primary');
+        await pg.click('#ob-added');
         k = await card(pg);
-        check('"I did it" -> NOW OPEN SKISTATUS (on your home screen); no Continue, sign-in happens in the app', k.step === 'ios-open' && k.title === 'NOW OPEN SKISTATUS' && k.primary === null
+        check('"Added it?" -> NOW OPEN SKISTATUS (on your home screen); no Continue, sign-in happens in the app', k.step === 'ios-open' && k.title === 'NOW OPEN SKISTATUS' && k.primary === null
             && !k.googleOffered && /sign in inside the app/.test(k.note) && k.back && !k.counter && k.fits);
         await pg.reload();
         await pg.waitForSelector('#onboard:not([hidden])');
@@ -846,7 +866,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         check('tap targets >= 44px (with Back)', (await obTargets(pg)).length === 0, (await obTargets(pg)).join());
         await pg.click('#ob-back');
         check('Back returns to the install card', (await card(pg)).step === 'ios-install');
-        await pg.click('#ob-primary');
+        await pg.click('#ob-added');
         await pg.click('#ob-exit');
         await pg.waitForSelector('.column .user-card');
         k = await card(pg);
@@ -878,15 +898,15 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         const { c, pg } = await newPage({ ...SMALL, userAgent: UA_IPHONE, reducedMotion: 'reduce' });
         await pg.waitForSelector('#onboard:not([hidden])');
         const k = await card(pg);
-        check('prefers-reduced-motion: arrow shown but not bouncing; fits a small iPhone', k.arrow === 'ob-arrow bottom' && k.arrowAnim === 'none' && k.fits && (await how(pg)).moving === 0);
+        check('prefers-reduced-motion: the big arrow is shown but static; fits a small iPhone', (await how(pg)).point.cls === 'ob-point bottom' && (await how(pg)).point.anim === 'none' && k.fits && (await how(pg)).moving === 0);
         await c.close();
     }
     {
         const { c, pg } = await newPage({ viewport: { width: 820, height: 1180 }, deviceScaleFactor: 1, hasTouch: true, userAgent: UA_IPAD });
         await pg.waitForSelector('#onboard:not([hidden])');
         const k = await card(pg);
-        check('iPad: two icons starting at Share, arrow points to the top right', k.step === 'ios-install' && k.arrow === 'ob-arrow top' && (await how(pg)).labels === 'Tap Share|Add to Home Screen'
-            && await pg.$eval('#ob-arrow', (a) => a.getBoundingClientRect().top < 60 && a.getBoundingClientRect().right > innerWidth - 80));
+        const dp = await how(pg);
+        check('iPad: "Tap Share up top", arrow rises to the top right', k.step === 'ios-install' && dp.step1 === 'Tap Share up top' && dp.point.cls === 'ob-point top-right' && dp.point.headFromTop < 30 && dp.point.headFromRight < 70, JSON.stringify(dp.point));
         await c.close();
     }
 
@@ -906,16 +926,13 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         check('WHY: the tiles flip once on load, then stay still', w.flip && w.flipAnim !== 'none' && w.flipCount === '1', JSON.stringify(w));
         await pg.waitForTimeout(1500);
         check('WHY: nothing is moving after the flip; no arrow on this screen', await pg.evaluate(() => document.getAnimations().filter((a) => a.playState === 'running').length) === 0 && k.arrow === null);
-        check('WHY: "Tap your dot to tell your crew." and ONE big button "ADD TO HOME SCREEN", plus the quiet exit', w.pitch === 'Tap your dot to tell your crew.' && k.primary === 'ADD TO HOME SCREEN' && k.primaryHeight >= 60
+        check('WHY: one line "Know who\'s on the hill without texting." and ONE big button "ADD TO HOME SCREEN", plus the quiet exit', w.pitch === "Know who's on the hill without texting." && !(await pg.innerText('#onboard')).includes('Tap your dot') && k.primary === 'ADD TO HOME SCREEN' && k.primaryHeight >= 60
             && k.exit === 'Just look at the board' && !k.back && !k.googleOffered && !k.counter);
         check('WHY fits 390x844; tap targets >= 44px', k.fits && (await obTargets(pg)).length === 0);
-        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '32_why_ios_390.png') });
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '37_why_ios_390.png') });
         await pg.click('#ob-primary');
         k = await card(pg);
         check('ADD TO HOME SCREEN -> the HOW card', k.step === 'ios-install' && k.saved.why === true && (await how(pg)) !== null);
-        await pg.click('#ob-back');
-        check('Back on HOW returns to WHY', (await card(pg)).step === 'why');
-        await pg.click('#ob-primary');
         await pg.reload();
         await pg.waitForSelector('#onboard:not([hidden])');
         check('resumable: after a reload it reopens on HOW, not WHY again', (await card(pg)).step === 'ios-install');
@@ -928,7 +945,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         await pg.evaluate(() => document.fonts.ready);
         await pg.waitForTimeout(1200);
         check('WHY fits a small iPhone (375x667) without scrolling', (await card(pg)).step === 'why' && (await card(pg)).fits && (await obTargets(pg)).length === 0);
-        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '32_why_ios_375.png') });
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '37_why_ios_375.png') });
         await c.close();
         const r = await newPage({ ...SMALL, userAgent: UA_IOS26, reducedMotion: 'reduce' }, null, false);
         await r.pg.waitForSelector('#onboard:not([hidden])');
@@ -939,15 +956,21 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         const { c, pg, errs } = await newPage({ ...dims, userAgent: UA_IOS26 });
         await pg.waitForSelector('#onboard:not([hidden])');
         await pg.evaluate(() => document.fonts.ready);
+        await pg.waitForTimeout(200);
         const d = await how(pg), k = await card(pg);
-        check(`Safari 26 UA (Version/26) at ${size}px: THREE big icons in one row: three dots -> Share -> Add to Home Screen`, k.step === 'ios-install' && d.labels === 'Tap the three dots|Share|Add to Home Screen'
-            && d.oneRow && d.iconSize >= 70 && d.chevrons === 2 && d.phoneMock === 0 && d.moving === 0, JSON.stringify(d));
-        check(`Safari 26 at ${size}px: one small note "No three dots? Tap Share." and a smaller "Open as Web App: keep on"`, d.notes === 'No three dots? Tap Share.|Open as Web App: keep on'
-            && Number(d.noteSizes.split(',')[1]) < Number(d.noteSizes.split(',')[0]) && Number(d.noteSizes.split(',')[0]) <= 18, d.noteSizes);
-        check(`Safari 26 at ${size}px: icons and notes all in the top half; "Already installed?" is down by the button`, d.lowest <= d.half && d.alreadyTop > d.half && k.note.includes('Already installed?'), `${d.lowest} vs ${d.half}`);
-        check(`Safari 26 at ${size}px: the real arrow bounces slowly at the bottom RIGHT corner`, d.arrow.cls === 'ob-arrow bottom-right' && d.arrow.right < 40 && d.arrow.bottom < 60 && k.arrowAnim === 'ob-bounce' && d.arrow.dur === '1.8s', JSON.stringify(d.arrow));
-        check(`Safari 26 at ${size}px: fits without scrolling, one I DID IT, tap targets >= 44px`, k.fits && k.primary === 'I DID IT' && k.exit === 'Just look at the board' && (await obTargets(pg)).length === 0);
-        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, `33_how_ios26_${size}.png`) });
+        check(`Safari 26 UA (Version/26) at ${size}px: step 1 is huge, "Tap (three dots) below", the biggest text on the screen, on one line`, k.step === 'ios-install' && d.step1 === 'Tap the three dots below'
+            && d.step1Size >= 40 && d.step1Size > d.biggestText * 1.8 && d.oneLine, JSON.stringify([d.step1, d.step1Size, d.biggestText]));
+        check(`Safari 26 at ${size}px: the dots are drawn like Safari's own button (filled dark-grey circle, white dots), not an outlined box`, d.dots && d.dots.bg === 'rgb(58, 58, 60)' && d.dots.radius === '50%'
+            && d.dots.border === '0px' && d.dots.fill === 'rgb(255, 255, 255)' && d.dots.w >= 44 && d.boxes === 0, JSON.stringify(d.dots));
+        check(`Safari 26 at ${size}px: steps 2 and 3 are smaller beneath ("2 Share", "3 Add to Home Screen"), all in the top half`, d.later === '2Share|3Add to Home Screen' && d.laterSize <= 22 && d.lowest <= d.half, `${d.later} ${d.lowest} vs ${d.half}`);
+        check(`Safari 26 at ${size}px: a thick arrow runs from the end of the step 1 text down to the bottom-RIGHT corner; slow bounce`, d.point.cls === 'ob-point bottom-right' && d.point.anim === 'ob-point' && d.point.dur === '2.4s'
+            && d.point.stroke >= 8 && d.point.startsAtText && Math.abs(d.point.line.t - d.point.textMidY) < 12 && d.point.headFromRight < 50 && d.point.headFromBottom < 30 && d.point.len > d.half, JSON.stringify(d.point));
+        check(`Safari 26 at ${size}px: the arrow crosses neither the steps nor the quiet links`, !d.point.overLinks && !d.point.overSteps);
+        check(`Safari 26 at ${size}px: no I DID IT, no Back, no "No three dots" or "Open as Web App" notes; nothing tappable in the steps`, k.primary === null && !k.back && !d.topBar
+            && !/No three dots|Open as Web App|I DID IT/i.test(d.page) && d.tappable === 0 && d.pe === 'none' && d.old === 0 && d.moving === 0, d.page);
+        check(`Safari 26 at ${size}px: two small quiet links low down ("Added it?..." and "Just look at the board"); fits; tap targets >= 44px`, d.added.text.startsWith('Added it?') && d.added.size <= 16 && d.added.top > d.half
+            && k.exit === 'Just look at the board' && k.fits && (await obTargets(pg)).length === 0, (await obTargets(pg)).join());
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, `38_how_ios26_${size}.png`) });
         check(`Safari 26 at ${size}px: no console errors`, errs.length === 0, errs.join(' | '));
         await c.close();
     }
@@ -955,26 +978,31 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         const { c, pg } = await newPage({ ...dims, userAgent: UA_IOS17 });
         await pg.waitForSelector('#onboard:not([hidden])');
         await pg.evaluate(() => document.fonts.ready);
+        await pg.waitForTimeout(200);
         const d = await how(pg);
-        check(`iOS 17 UA at ${size}px: TWO icons starting at Share, no three-dots note, arrow bottom centre, top half, fits`, d.labels === 'Tap Share|Add to Home Screen' && d.notes === '' && d.arrow.cls === 'ob-arrow bottom'
-            && d.arrow.mid < 30 && d.lowest <= d.half && (await card(pg)).fits, JSON.stringify(d));
-        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, `34_how_ios17_${size}.png`) });
+        check(`iOS 17 UA at ${size}px: "Tap Share below" with the bare Share glyph, then "2 Add to Home Screen"; arrow straight down to the bottom centre; top half; fits`, d.step1 === 'Tap Share below' && d.shareGlyph
+            && !d.dots && d.later === '2Add to Home Screen' && d.point.cls === 'ob-point bottom' && d.point.headMid < 6 && d.point.headFromBottom < 30 && !d.point.overLinks && d.lowest <= d.half && d.oneLine
+            && (await card(pg)).fits && (await card(pg)).primary === null, JSON.stringify(d.point));
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, `39_how_ios17_${size}.png`) });
         await c.close();
     }
     {   // version unreadable: assume the current Safari
         const { c, pg } = await newPage({ ...PHONE2X, userAgent: UA_IOS_NOVERSION });
         await pg.waitForSelector('#onboard:not([hidden])');
-        check('iPhone Safari with no readable version defaults to the Safari 26 card (three icons)', (await how(pg)).labels.startsWith('Tap the three dots'));
+        check('iPhone Safari with no readable version defaults to the Safari 26 card (three dots first)', (await how(pg)).step1 === 'Tap the three dots below');
         await c.close();
     }
     for (const [size, dims] of SIZES) {   // Chrome on iPhone: Share at the top right, in the address bar
         const { c, pg, errs } = await newPage({ ...dims, userAgent: UA_CHROME_IOS });
         await pg.waitForSelector('#onboard:not([hidden])');
         await pg.evaluate(() => document.fonts.ready);
+        await pg.waitForTimeout(200);
         const d = await how(pg), k = await card(pg);
-        check(`Chrome on iPhone at ${size}px: its own HOW card (not "Open in Safari"): two icons starting at Share, arrow top right`, k.step === 'ios-install' && d.labels === 'Tap Share|Add to Home Screen' && d.notes === ''
-            && d.arrow.cls === 'ob-arrow top' && d.arrow.right < 60 && d.arrow.top < 60 && !k.googleOffered && k.fits && d.lowest <= d.half, JSON.stringify(d));
-        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, `35_how_chrome_${size}.png`) });
+        check(`Chrome on iPhone at ${size}px: its own HOW card (not "Open in Safari"): "Tap Share up top", then "2 Add to Home Screen"`, k.step === 'ios-install' && d.step1 === 'Tap Share up top' && d.shareGlyph
+            && d.later === '2Add to Home Screen' && d.oneLine && d.lowest <= d.half && !k.googleOffered && k.fits && k.primary === null, JSON.stringify(d.step1));
+        check(`Chrome on iPhone at ${size}px: the thick arrow rises from the text to the top-RIGHT corner`, d.point.cls === 'ob-point top-right' && d.point.headFromTop < 30 && d.point.headFromRight < 70
+            && d.point.line.b <= d.point.textTop && d.point.stroke >= 8 && !d.point.overLinks && !d.point.overSteps, JSON.stringify(d.point));
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, `40_how_chrome_${size}.png`) });
         check(`Chrome on iPhone at ${size}px: no console errors`, errs.length === 0, errs.join(' | '));
         await c.close();
     }
@@ -982,7 +1010,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         const { c, pg } = await newPage({ ...PHONE2X, userAgent: UA_IOS26, reducedMotion: 'reduce' });
         await pg.waitForSelector('#onboard:not([hidden])');
         const d = await how(pg);
-        check('Safari 26 + reduced motion: same icons, arrow in place but not bouncing', d.labels.startsWith('Tap the three dots') && d.arrow.cls === 'ob-arrow bottom-right' && (await card(pg)).arrowAnim === 'none' && d.moving === 0);
+        check('Safari 26 + reduced motion: same card, the big arrow in place but static', d.step1 === 'Tap the three dots below' && d.point.cls === 'ob-point bottom-right' && d.point.anim === 'none' && d.moving === 0);
         await c.close();
     }
     for (const [size, dims] of SIZES) {   // WHY on Android: the button is Chrome's real install prompt

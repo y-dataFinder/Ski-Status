@@ -78,19 +78,26 @@ is heading up later (and when).
   where the page is running. There are no step counters.
   - Not installed yet (iPhone, Android, desktop): first a WHY screen. "See who's
     skiing today.", a three-row made-up sample board (dashed frame, EXAMPLE tag, names
-    ALEX / SAM / JO) whose tiles flip once, "Tap your dot to tell your crew.", and one
+    ALEX / SAM / JO) whose tiles flip once, "Know who's on the hill without texting.", and one
     button, ADD TO HOME SCREEN. On Android that button is Chrome's real install prompt
     when Chrome offers one; otherwise it moves on to the install card.
-  - iPhone/iPad, HOW screen: one row of big icons with a small label under each, kept
-    in the top half of the screen because the share sheet covers the bottom half, plus
-    a slow bouncing arrow at the edge of the screen where the real first button sits.
-    The card is chosen from the browser's name (`IOS_VARIANT`):
-    - Safari 26 and newer, or version unreadable: three dots -> Share -> Add to Home
-      Screen, arrow bottom right, with the notes "No three dots? Tap Share." and a
-      smaller "Open as Web App: keep on".
-    - Safari 18 and older: Share -> Add to Home Screen, arrow bottom centre.
-    - Chrome on iPhone, and iPad Safari: the same two icons, arrow top right.
-    Then "I did it". Under reduced motion the arrow does not bounce.
+  - iPhone/iPad, HOW screen: one instruction dominates. Step 1 is written huge in the
+    top half of the screen (the share sheet covers the bottom half), with the button
+    drawn the way the browser draws it; the later steps are small lines under it; a
+    thick, slowly bouncing arrow runs from step 1 to the real button on the person's
+    screen. Nothing in the steps is a button or reacts to a tap. The only controls are
+    two quiet links low down: "Added it? Open SKISTATUS from your home screen" and
+    "Just look at the board". The card is chosen from the browser's name
+    (`IOS_VARIANT`):
+    - Safari 26 and newer, or version unreadable: "Tap (three dots) below", then
+      2 Share, 3 Add to Home Screen; arrow to the bottom right corner.
+    - Safari 18 and older: "Tap Share below", then 2 Add to Home Screen; arrow
+      straight down to the bottom centre.
+    - Chrome on iPhone, and iPad Safari: "Tap Share up top", then 2 Add to Home
+      Screen; arrow to the top right corner.
+    Under reduced motion the arrow does not bounce. (A usability pass on the earlier
+    icon-row version found the icons read as buttons and "I DID IT" drew the first
+    tap, hence no big button here.)
   - iPhone in an in-app browser (Instagram and the like) or another browser such as
     Firefox: "Open this in Safari" + Copy link.
   - Android Chrome: one card with an Install button (Chrome's own prompt), or menu
@@ -184,7 +191,7 @@ Both scripts run only against the emulators and reset the emulator data when the
 
 ```bash
 node qc/1_rules_test.mjs                 # 82 rules checks, no dependencies
-node qc/2_ui_test.js [screenshot-dir]    # 293 browser checks, needs the playwright package
+node qc/2_ui_test.js [screenshot-dir]    # 298 browser checks, needs the playwright package
                                          # and its full Chromium (npx playwright install chromium)
 ```
 

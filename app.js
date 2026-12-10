@@ -40,7 +40,7 @@ const SUGGEST_STEP = 15;                    // the faded suggestion is the next 
 // Shown in the settings sheet so it is easy to tell which version a phone is running.
 // Bump it (date + a letter) whenever the app's files change; qc/2_ui_test.js checks it
 // is not older than the last commit.
-const BUILD = '2026-12-10d';
+const BUILD = '2026-12-10e';
 // Words of letters / digits / . ' - separated by single spaces (same pattern as the rules).
 const NAME_RE = /^[A-Za-z0-9.'-]+( [A-Za-z0-9.'-]+)*$/;
 const BOARD_KEY = 'skistatus.board';           // last-seen board, painted first on the next launch
@@ -1209,14 +1209,13 @@ const goToStep = (step) => { saveOnboard({ step }); renderOnboard(); };
 // iPhone, HOW (the two or three buttons to tap, as big icons).
 // ---------------------------------------------------------------------------
 const ICON_MORE = '<svg viewBox="0 0 48 48" fill="currentColor" aria-hidden="true"><circle cx="10" cy="24" r="4"/><circle cx="24" cy="24" r="4"/><circle cx="38" cy="24" r="4"/></svg>';
-const ICON_NEXT = '<svg class="ob-how-next" viewBox="0 0 24 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 14l12 10L6 34"/></svg>';
-// Where the first button sits on the person's own screen (for the bouncing arrow), and
-// whether Share is hidden behind the three dots.
+// HOW, per browser: where the first button really is (the big arrow points there), the
+// word for that place, and whether Share is hidden behind the three dots.
 const IOS_HOW = {
-    ios26: { arrow: 'bottom-right', more: true },
-    ios18: { arrow: 'bottom', more: false },
-    chrome: { arrow: 'top', more: false },
-    ipad: { arrow: 'top', more: false },
+    ios26: { point: 'bottom-right', where: 'below', more: true },
+    ios18: { point: 'bottom', where: 'below', more: false },
+    chrome: { point: 'top-right', where: 'up top', more: false },
+    ipad: { point: 'top-right', where: 'up top', more: false },
 };
 // Made-up people, so nobody mistakes the preview for the real board.
 const SAMPLE_BOARD = [['skiing', 'ALEX', 'SKIING'], ['later', 'SAM', '@ 10:30'], ['working', 'JO', 'WORKING']];
@@ -1245,22 +1244,51 @@ function buildWhy() {
     }
     const pitch = document.createElement('p');
     pitch.className = 'ob-pitch';
-    pitch.textContent = 'Tap your dot to tell your crew.';
+    pitch.textContent = "Know who's on the hill without texting.";
     wrap.append(board, pitch);
     return wrap;
 }
 
+// One instruction dominates: step 1, written huge, with the button drawn the way the
+// browser draws it. The later steps are small lines under it. Nothing here is a button,
+// and nothing here reacts to a tap. A thick arrow runs from step 1 to the real button.
 function buildHow(variant) {
-    const { more } = IOS_HOW[variant];
-    const step = (icon, label) => `<li class="ob-how-step"><span class="ob-how-icon">${icon}</span><span class="ob-how-label">${label}</span></li>`;
-    const steps = [...(more ? [step(ICON_MORE, `Tap <span class="ob-how-dots">${ICON_MORE}</span><span class="sr-only">the three dots</span>`)] : []),
-        step(ICON_SHARE, more ? 'Share' : 'Tap Share'), step(ICON_ADD, 'Add to Home Screen')];
+    const { point, where, more } = IOS_HOW[variant];
+    const first = more
+        ? `Tap <span class="ob-safari-dots">${ICON_MORE}</span><span class="sr-only">the three dots</span> ${where}`
+        : `Tap Share <span class="ob-share-glyph">${ICON_SHARE}</span> ${where}`;
+    const later = [...(more ? [`${ICON_SHARE}Share`] : []), `${ICON_ADD}Add to Home Screen`];
     const wrap = document.createElement('div');
-    wrap.className = 'ob-how-wrap';
-    wrap.innerHTML = `<ol class="ob-how">${steps.join(ICON_NEXT)}</ol>`
-        + (more ? '<p class="ob-how-note">No three dots? Tap Share.</p><p class="ob-how-note minor">Open as Web App: keep on</p>' : '');
+    wrap.className = 'ob-how';
+    wrap.innerHTML = `<p class="ob-step1${more ? '' : ' share'}"><span class="ob-step1-text">${first}</span></p>`
+        + `<ol class="ob-steps" start="2">${later.map((text, i) => `<li><span class="ob-step-n">${i + 2}</span>${text}</li>`).join('')}</ol>`
+        + `<div class="ob-point ${point}" aria-hidden="true">`
+        + `<svg class="ob-point-line" viewBox="0 0 100 100" preserveAspectRatio="none"><path vector-effect="non-scaling-stroke" d="${
+            point === 'bottom' ? 'M50 0V100' : point === 'top-right' ? 'M0 100C0 45 100 55 100 0' : 'M0 0C100 0 100 20 100 100'}"/></svg>`
+        + `<svg class="ob-point-head" viewBox="0 0 48 48"><path d="M5 12L24 40L43 12"/></svg></div>`;
     return wrap;
 }
+
+// The corner arrows start at the right-hand end of the step 1 text, so their box is
+// measured from it (and again when the font loads or the screen turns).
+function placePointer() {
+    const pointer = document.querySelector('.ob-point');
+    const step1 = document.querySelector('.ob-step1-text');
+    if (!pointer || !step1 || pointer.classList.contains('bottom')) return;
+    const text = step1.getBoundingClientRect();          // the words themselves, not the full-width line
+    const frame = obEl.getBoundingClientRect();
+    if (pointer.classList.contains('top-right')) {
+        // rises from just above the end of the text to the top corner
+        pointer.style.left = `${Math.min(text.right - frame.left - 44, frame.width - 100)}px`;
+        pointer.style.height = `${Math.max(40, text.top - frame.top - 10 - pointer.offsetTop)}px`;
+    } else {
+        // leaves the end of the text sideways, then runs down the edge to the bottom corner
+        pointer.style.left = `${Math.min(text.right - frame.left + 14, frame.width - 62)}px`;
+        pointer.style.top = `${text.top + text.height / 2 - frame.top}px`;
+    }
+}
+window.addEventListener('resize', placePointer);
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(placePointer);
 
 // WHY screen button. On Android it is Chrome's real install prompt when Chrome offers one.
 function whyNext() {
@@ -1294,13 +1322,20 @@ function renderOnboard() {
                 primary: 'ADD TO HOME SCREEN', action: whyNext,
                 exit: SITUATION === 'desktop' ? 'Use it here anyway' : 'Just look at the board' });
             break;
-        case 'ios-install':
-            // HOW: big icons for the taps, kept in the top half of the screen (the share
-            // sheet covers the bottom half), and an arrow at the real first button.
-            setCard({ step, title: 'ADD TO HOME SCREEN', visual: buildHow(IOS_VARIANT), notes: [ALREADY_INSTALLED],
-                primary: 'I DID IT', action: () => goToStep(1), arrow: IOS_HOW[IOS_VARIANT].arrow,
-                back: () => { saveOnboard({ why: false }); renderOnboard(); } });
+        case 'ios-install': {
+            // HOW: step 1 huge in the top half (the share sheet covers the bottom half), a
+            // big arrow to the real button, and only quiet links below.
+            setCard({ step, title: 'ADD TO HOME SCREEN', visual: buildHow(IOS_VARIANT) });
+            const added = document.createElement('button');
+            added.type = 'button';
+            added.id = 'ob-added';
+            added.className = 'link-btn';
+            added.textContent = 'Added it? Open SKISTATUS from your home screen';
+            added.addEventListener('click', () => goToStep(1));
+            ob.note.replaceChildren(added);
+            placePointer();
             break;
+        }
         case 'ios-open':
             setCard({ step, title: 'NOW OPEN SKISTATUS', sub: 'It is on your home screen.',
                 visual: APP_ICON, notes: ['You sign in inside the app, not in this tab.'], back: () => goToStep(0) });
