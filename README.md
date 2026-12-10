@@ -33,9 +33,21 @@ is heading up later (and when).
   yesterday's entries simply stop appearing. Nothing has to run on a schedule. The date
   comes from Firebase's server clock (device clock + `.info/serverTimeOffset`), so a
   phone with the wrong date or time still posts into, and shows, the right day.
-- **Installable (PWA).** `manifest.webmanifest` + `sw.js`. Android Chrome gets an
-  "Install" link in the footer; iPhone Safari gets a one-time "Share -> Add to Home
-  Screen" hint.
+- **Installable (PWA).** `manifest.webmanifest` + `sw.js`.
+- **Guided install and setup.** On a first visit a full-screen flow opens, one step per
+  card, and picks the path from where the page is running:
+  - iPhone/iPad Safari: Tap Share -> Add to Home Screen -> Add, then open the app.
+  - iPhone in another browser or an in-app browser: "Open this in Safari" + Copy link.
+  - Android Chrome: an Install button (Chrome's own prompt), or menu steps if Chrome
+    never offers the prompt.
+  - Desktop: a QR code to the site, or "Use it here anyway".
+  - Installed app: sign in with Google -> board name -> first status -> done.
+
+  In a phone browser sign-in is not offered at all, only install ("Just look at the
+  board" is the way out), because an iPhone home-screen app keeps its own storage and
+  a sign-in made in the Safari tab would not carry over. Progress is remembered in
+  `localStorage` so the flow resumes where it was left; "How to install" in the footer
+  reopens it.
 
 ## Data model (Firebase Realtime Database, project `split-flapski`)
 
@@ -73,8 +85,9 @@ styles.css             all styling
 app.js                 all behaviour (ES module)
 manifest.webmanifest   PWA manifest
 sw.js                  service worker (app shell only; never caches Firebase traffic)
-icons/                 generated app icons
-tools/make_icons.py    regenerates icons/ (python3 tools/make_icons.py, needs Pillow)
+icons/                 generated app icons + qr.svg
+tools/make_icons.py    regenerates the icons (python3 tools/make_icons.py, needs Pillow)
+tools/make_qr.py       regenerates icons/qr.svg (python3 tools/make_qr.py, no packages)
 database.rules.json    Realtime Database security rules (pasted into the console)
 firebase.json          local emulator config only; nothing is deployed with it
 qc/1_rules_test.mjs    rules checks against the local emulator
@@ -113,7 +126,7 @@ Both scripts run only against the emulators and reset the emulator data when the
 
 ```bash
 node qc/1_rules_test.mjs                 # 82 rules checks, no dependencies
-node qc/2_ui_test.js [screenshot-dir]    # 123 browser checks, needs the playwright package
+node qc/2_ui_test.js [screenshot-dir]    # 192 browser checks, needs the playwright package
                                          # and its full Chromium (npx playwright install chromium)
 ```
 
@@ -133,9 +146,16 @@ What they cover:
   tap a row; defaults and clamps); blank right side for untimed Skiing Later; statuses dated yesterday
   hidden; a row that does not hold its name hidden; date rollover at midnight in
   Jackson; a viewer in Tokyo, and a phone whose clock is two days fast, still get
-  Jackson's real "today"; unreadable profile shows an error with retry.
+  Jackson's real "today"; unreadable profile shows an error with retry; the guided
+  flow on each path (iPhone Safari, iPad, in-app browser, Chrome on iPhone, Android
+  with and without the install prompt, desktop QR, installed app), its resume,
+  dismissal and reopen behaviour, fit at 375x667 and 390x844, and that the QR code
+  decodes to the live address.
 
 Not covered by automation: a real iPhone or Android device and real Google sign-in.
+In particular, Google sign-in inside an iPhone home-screen app takes a different route
+through Firebase's SDK (no popup window it can talk to), which the emulator cannot
+exercise. Check that on a real iPhone before sending the link round.
 See SETUP.md for the manual check after cutover.
 
 ## Assumptions

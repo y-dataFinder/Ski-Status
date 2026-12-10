@@ -3,7 +3,7 @@
 // Firebase (database, auth, SDK) and font requests are cross-origin and are never
 // intercepted or cached here.
 
-const CACHE = 'skistatus-shell-v2';
+const CACHE = 'skistatus-shell-v3';
 const SHELL = [
     './',
     './index.html',
@@ -14,6 +14,7 @@ const SHELL = [
     './icons/icon-512.png',
     './icons/icon-512-maskable.png',
     './icons/apple-touch-icon.png',
+    './icons/qr.svg',
 ];
 
 self.addEventListener('install', (event) => {

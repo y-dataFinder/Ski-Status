@@ -58,13 +58,31 @@
         <footer id="account-bar" class="account-bar">
             <button id="change-name-btn" class="link-btn" hidden>Change name</button>
             <button id="sign-out-btn" class="link-btn" hidden>Sign out</button>
-            <button id="install-btn" class="link-btn" hidden>Install</button>
+            <button id="how-install-btn" class="link-btn" hidden>How to install</button>
         </footer>
     </div>
 
-    <div id="ios-hint" class="ios-hint" hidden>
-        <span>Install: Share &rarr; Add to Home Screen</span>
-        <button id="ios-hint-close" class="hint-close" aria-label="Dismiss">&times;</button>
+    <!-- Guided install + setup: one step per full-screen card. app.js fills it in. -->
+    <div id="onboard" class="onboard" role="dialog" aria-modal="true" aria-labelledby="ob-title" hidden>
+        <div class="ob-top">
+            <button id="ob-back" class="link-btn ob-back" type="button">&lt; Back</button>
+            <div id="ob-progress" class="ob-progress" role="img"></div>
+            <span class="ob-back" aria-hidden="true"></span>
+        </div>
+        <div class="ob-body">
+            <h2 id="ob-title" class="ob-title"></h2>
+            <p id="ob-sub" class="ob-sub"></p>
+            <div id="ob-visual" class="ob-visual"></div>
+            <div id="ob-note" class="ob-note"></div>
+            <p id="ob-message" class="sheet-message" role="status"></p>
+        </div>
+        <div class="ob-actions">
+            <button id="ob-primary" class="btn btn-primary" type="button"></button>
+            <button id="ob-exit" class="link-btn" type="button">Just look at the board</button>
+        </div>
+        <div id="ob-arrow" class="ob-arrow" aria-hidden="true" hidden>
+            <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M24 6v34M10 27l14 14 14-14"/></svg>
+        </div>
     </div>
 
     <div id="connection-status" class="connection-status" hidden></div>

@@ -41,19 +41,24 @@ enabled in this list, it can stay that way; nothing in the app uses it.
 
 On the live site, on your phone:
 
-1. The board loads and says "No one has posted today." (not "Can't load the board").
-2. **SIGN IN TO POST** -> **Continue with Google** -> pick a board name -> set a status.
-3. Sign out, then sign in again: your name and status are still there.
-4. Android Chrome: **Install** in the footer. iPhone Safari: Share -> Add to Home Screen.
+1. Open the site in the phone's browser: the install flow appears. Tap "Just look at
+   the board": the board loads and says "No one has posted today." (not "Can't load
+   the board").
+2. Tap "How to install" in the footer and follow the steps to put it on the home screen.
+3. Open SKISTATUS from the home screen: "INSTALLED. Now sign in." -> **Continue with
+   Google** -> board name -> first status -> "YOU'RE ON THE BOARD".
+4. **Do step 3 on an iPhone before sharing the link.** Sign-in inside an iPhone
+   home-screen app is the one part that could not be tested off a real device.
 
 ## Things to know
 
 - **iPhone home-screen app.** On iOS, an app added to the home screen keeps its own
-  storage, separate from Safari, so signing in in Safari does not sign in the home-screen
-  app. Sign in again inside it with **Continue with Google**. (Not yet checked on a real
-  iPhone; if the Google popup will not open there, that needs a look.)
+  storage, separate from Safari, which is why the app only offers sign-in once it is
+  installed. If **Continue with Google** opens a window but never comes back to the app
+  on an iPhone, that is the known weak spot (see step 4 above) and needs a different
+  sign-in route.
 - **Links opened inside Instagram / Facebook etc.** Google refuses to sign in inside
-  those in-app browsers. The app says "Open in Safari or Chrome to sign in with Google".
+  those in-app browsers. The app shows "Open this in Safari" with a Copy link button.
 - **Old data.** The previous version's `/users` and `/metadata` nodes are still in the
   database, locked by the new rules. They can be deleted by hand under
   **Realtime Database -> Data** whenever you like; nothing reads them.

@@ -38,7 +38,7 @@ const HOUR_MIN = 6, HOUR_MAX = 18;          // Skiing Later picker range (24h)
 const MINUTE_STEP = 15;
 // Words of letters / digits / . ' - separated by single spaces (same pattern as the rules).
 const NAME_RE = /^[A-Za-z0-9.'-]+( [A-Za-z0-9.'-]+)*$/;
-const IOS_HINT_KEY = 'skistatus.iosHintDismissed';
+const ONBOARD_KEY = 'skistatus.onboard';       // guided install/setup: where the person got to
 
 // ---------------------------------------------------------------------------
 // Firebase
@@ -68,6 +68,16 @@ const IS_STANDALONE = navigator.standalone === true || matchMedia('(display-mode
 const IN_APP_BROWSER = /FBAN|FBAV|FB_IAB|Instagram|Line\/|Snapchat|LinkedInApp|GSA\/|; wv\)/.test(UA)
     || (/iPhone|iPad|iPod/.test(UA) && !/Safari\//.test(UA));
 const IS_IOS_SAFARI = IS_IOS && !IN_APP_BROWSER && !/CriOS|FxiOS|EdgiOS|OPiOS/.test(UA);
+const IS_IPAD = /iPad/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const IS_ANDROID = /Android/.test(UA);
+// Where this page is running. "Installed" can only be judged for this window: a browser
+// tab cannot tell whether the app is already on the home screen.
+const SITUATION = IS_STANDALONE ? 'app'
+    : IS_IOS_SAFARI ? 'ios-safari'
+    : IS_IOS ? 'ios-other'                                   // Chrome on iPhone, in-app browsers
+    : IS_ANDROID ? (IN_APP_BROWSER ? 'android-other' : 'android')
+    : 'desktop';
+const ON_PHONE_BROWSER = SITUATION !== 'app' && SITUATION !== 'desktop';
 
 // ---------------------------------------------------------------------------
 // State
@@ -87,6 +97,18 @@ let boardError = '';
 let lastRenderedDate = '';
 let prevSignatures = new Map();   // uid -> status signature, so only changed rows flip
 let unsubscribeProfile = null;
+
+// Guided install/setup state
+let onboard = {};
+try { onboard = JSON.parse(localStorage.getItem(ONBOARD_KEY)) || {}; } catch (e) { onboard = {}; }
+let obOpen = false;             // is the full-screen flow showing?
+let obShown = '';               // which card is currently drawn
+let obAutoTried = false;
+let obPrimaryAction = null;
+let obBackAction = null;
+let obCopied = false;
+let installPrompt = null;       // Android Chrome's saved "beforeinstallprompt" event
+let androidWaited = false;      // true once we've given that event a few seconds to arrive
 
 let selectedStatus = null;
 let tpHour = HOUR_MIN;
@@ -227,7 +249,8 @@ function renderMe(mine, signatures) {
     if (!user) {
         card.classList.add('cta');
         card.textContent = 'SIGN IN TO POST';
-        card.addEventListener('click', openAuthSheet);
+        // In a phone browser, posting starts with installing (sign-in lives in the app).
+        card.addEventListener('click', ON_PHONE_BROWSER ? openOnboard : openAuthSheet);
     } else if (profileError) {
         card.classList.add('cta', 'error');
         card.textContent = "CAN'T LOAD YOUR PROFILE - TAP TO RETRY";
@@ -252,7 +275,7 @@ function renderMe(mine, signatures) {
             card.append(hint);
         }
         card.setAttribute('aria-label', `${profile.name}: update your status`);
-        card.addEventListener('click', openStatusSheet);
+        card.addEventListener('click', () => openStatusSheet());
     }
     meSlot.appendChild(card);
 }
@@ -295,6 +318,9 @@ function render() {
     $('sign-out-btn').hidden = !user;
 
     prevSignatures = signatures;
+
+    maybeAutoOpenOnboard();
+    renderOnboard();
 }
 
 // ---------------------------------------------------------------------------
@@ -333,31 +359,33 @@ function openAuthSheet() {
     openSheet($('auth-modal'));
 }
 
-googleBtn.addEventListener('click', () => {
+// Start Google sign-in; problems are written into messageEl.
+function googleSignIn(messageEl) {
     // Popup, not redirect: redirect sign-in breaks on Safari when the site (github.io) and
-    // authDomain (firebaseapp.com) differ. The popup must open directly from this tap.
+    // authDomain (firebaseapp.com) differ. The popup must open directly from the tap.
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
-    setMessage(authMessage, '');
+    setMessage(messageEl, '');
     signInWithPopup(auth, provider).catch((err) => {
         const code = err && err.code;
         if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request'
             || code === 'auth/user-cancelled') return;
         if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment'
             || code === 'auth/web-storage-unsupported') {
-            setMessage(authMessage, 'The sign-in popup was blocked. Allow popups for this site, or open it in Safari or Chrome.');
+            setMessage(messageEl, 'The sign-in popup was blocked. Allow popups for this site, or open it in Safari or Chrome.');
         } else if (code === 'auth/unauthorized-domain') {
-            setMessage(authMessage, "This site isn't authorised for sign-in yet (Firebase console, Authorized domains).");
+            setMessage(messageEl, "This site isn't authorised for sign-in yet (Firebase console, Authorized domains).");
         } else if (code === 'auth/operation-not-allowed') {
-            setMessage(authMessage, "Google sign-in isn't switched on yet (Firebase console).");
+            setMessage(messageEl, "Google sign-in isn't switched on yet (Firebase console).");
         } else if (code === 'auth/network-request-failed') {
-            setMessage(authMessage, 'No connection. Try again.');
+            setMessage(messageEl, 'No connection. Try again.');
         } else {
             console.error('Google sign-in failed:', err);
-            setMessage(authMessage, 'Sign-in failed. Try again.');
+            setMessage(messageEl, 'Sign-in failed. Try again.');
         }
     });
-});
+}
+googleBtn.addEventListener('click', () => googleSignIn(authMessage));
 
 $('auth-cancel-btn').addEventListener('click', closeSheets);
 $('sign-out-btn').addEventListener('click', () => signOut(auth));
@@ -382,20 +410,21 @@ function openNameSheet() {
 $('change-name-btn').addEventListener('click', openNameSheet);
 $('name-cancel-btn').addEventListener('click', closeSheets);
 
-$('name-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (!user) return;
+// Validate and save a board name. Used by the name sheet and by the setup flow; messages
+// go to messageEl. Resolves true when the name is saved (or unchanged).
+async function saveName(raw, messageEl, button) {
+    if (!user) return false;
     const uid = user.uid;
-    const name = cleanName(nameInput.value);
+    const name = cleanName(raw);
     if (name.length > 20 || !NAME_RE.test(name) || !/[A-Za-z0-9]/.test(name)) {
-        setMessage(nameMessage, "1-20 characters: letters, numbers, spaces and . - ' only.");
-        return;
+        setMessage(messageEl, "1-20 characters: letters, numbers, spaces and . - ' only.");
+        return false;
     }
     const key = nameKeyOf(name);
-    if (profile && profile.name === name) { closeSheets(); return; }
+    if (profile && profile.name === name) return true;
 
-    nameSaveBtn.disabled = true;
-    setMessage(nameMessage, 'Saving...');
+    button.disabled = true;
+    setMessage(messageEl, 'Saving...');
     try {
         // One multi-path update: the name reservation, the profile, and the release of the
         // old name all land together or not at all.
@@ -403,8 +432,8 @@ $('name-form').addEventListener('submit', async (e) => {
         if (!profile || profile.nameKey !== key) {
             const holder = (await get(ref(db, `names/${key}`))).val();
             if (holder && holder !== uid) {
-                setMessage(nameMessage, 'That name is taken. Try another.');
-                return;
+                setMessage(messageEl, 'That name is taken. Try another.');
+                return false;
             }
             if (!holder) updates[`names/${key}`] = uid;
             // Release the old name, but only if it really is ours.
@@ -412,18 +441,25 @@ $('name-form').addEventListener('submit', async (e) => {
         }
         if (statuses[uid]) updates[`statuses/${uid}/name`] = name;
         await update(ref(db), updates);
-        closeSheets();
+        setMessage(messageEl, '');
+        return true;
     } catch (err) {
         if (err && (err.code === 'PERMISSION_DENIED' || /permission/i.test(err.message || ''))) {
             // Someone else reserved it between our check and our write.
-            setMessage(nameMessage, 'That name is taken. Try another.');
+            setMessage(messageEl, 'That name is taken. Try another.');
         } else {
             console.error('Saving name failed:', err);
-            setMessage(nameMessage, "Couldn't save. Check your connection and try again.");
+            setMessage(messageEl, "Couldn't save. Check your connection and try again.");
         }
+        return false;
     } finally {
-        nameSaveBtn.disabled = false;
+        button.disabled = false;
     }
+}
+
+$('name-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (await saveName(nameInput.value, nameMessage, nameSaveBtn)) closeSheets();
 });
 
 // ---------------------------------------------------------------------------
@@ -577,7 +613,8 @@ function selectStatus(status) {
     setMessage(statusMessage, '');
 }
 
-function openStatusSheet() {
+// preselect: open with this status already chosen (used by the setup flow).
+function openStatusSheet(preselect = null) {
     if (!user || !profile) return;
     const mine = statuses[user.uid];
     const current = mine && mine.date === denverToday() ? mine : null;
@@ -598,7 +635,7 @@ function openStatusSheet() {
     syncTime();
     laterPicker.hidden = true;
     openSheet($('status-modal'));                    // sheet first: wheels need to be on screen
-    selectStatus(current ? current.status : null);   // reveals + positions the wheels if "later"
+    selectStatus(preselect || (current ? current.status : null));   // reveals + positions the wheels if "later"
 }
 
 statusBtns.forEach((btn) => btn.addEventListener('click', () => selectStatus(btn.dataset.status)));
@@ -703,7 +740,7 @@ function watchProfile() {
         profileError = false;
         render();
         // First sign-in: ask for a board name straight away.
-        if (!profile && !$('name-modal').classList.contains('active')) openNameSheet();
+        if (!profile && !obOpen && !$('name-modal').classList.contains('active')) openNameSheet();
     }, (err) => {
         // Without this the signed-in user would just see nothing where their row should be.
         console.error('Profile listener error:', err);
@@ -739,7 +776,7 @@ setInterval(() => {
 }, 30000);
 
 // ---------------------------------------------------------------------------
-// Install (PWA)
+// Service worker (makes the app installable)
 // ---------------------------------------------------------------------------
 
 if ('serviceWorker' in navigator) {
@@ -749,30 +786,311 @@ if ('serviceWorker' in navigator) {
     });
 }
 
-// Android / desktop Chrome: the browser tells us when the app is installable.
-const installBtn = $('install-btn');
-let installPrompt = null;
+// ---------------------------------------------------------------------------
+// Guided install + setup (one step per full-screen card)
+// ---------------------------------------------------------------------------
+// In a phone browser the cards walk through installing to the home screen. Sign-in is
+// deliberately not offered there: on iPhone a home-screen app keeps its own storage, so
+// signing in to the Safari tab would not carry over. The installed app then picks up
+// with: sign in -> board name -> first status -> done.
+
+const obEl = $('onboard');
+const ob = {
+    progress: $('ob-progress'), title: $('ob-title'), sub: $('ob-sub'), visual: $('ob-visual'),
+    note: $('ob-note'), message: $('ob-message'), primary: $('ob-primary'), exit: $('ob-exit'),
+    back: $('ob-back'), arrow: $('ob-arrow'),
+};
+const SITE_URL = location.origin + location.pathname;
+const ALREADY_INSTALLED = 'Already installed? Open SKISTATUS from your home screen.';
+
+// Drawn icons (inline SVG, so nothing extra to download).
+const ICON_SHARE = '<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M24 29V5M15 13l9-9 9 9"/><path d="M17 19h-6v24h26V19h-6"/></svg>';
+const ICON_ADD = '<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="7" width="34" height="34" rx="7"/><path d="M24 15v18M15 24h18"/></svg>';
+const ICON_DOTS = '<svg viewBox="0 0 48 48" fill="currentColor" aria-hidden="true"><circle cx="24" cy="10" r="4"/><circle cx="24" cy="24" r="4"/><circle cx="24" cy="38" r="4"/></svg>';
+const ICON_INSTALL = '<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="12" y="4" width="24" height="40" rx="4"/><path d="M24 14v14M18 23l6 6 6-6"/></svg>';
+const APP_ICON = '<div class="ob-app"><img src="icons/icon-192.png" alt="" width="84" height="84"><span>SKISTATUS</span></div>';
+
+function saveOnboard(patch) {
+    onboard = { ...onboard, ...patch };
+    try { localStorage.setItem(ONBOARD_KEY, JSON.stringify(onboard)); } catch (e) { /* private mode: just not remembered */ }
+}
+
+function myStatusToday() {
+    const s = user && statuses[user.uid];
+    return s && s.date === denverToday() && STATUSES.includes(s.status) ? s : null;
+}
+
+// Which card applies right now. Browser paths resume from the remembered step; the
+// in-app path is worked out from what is actually true (signed in? named? posted?).
+function onboardStep() {
+    switch (SITUATION) {
+        case 'ios-safari': return ['ios-share', 'ios-add', 'ios-open'][clamp(onboard.step || 0, 0, 2)];
+        case 'ios-other':
+        case 'android-other': return 'open-browser';
+        case 'android': return (onboard.step || 0) >= 1 ? 'android-open' : 'android-install';
+        case 'desktop': return 'desktop';
+        default:
+            if (!authReady) return null;
+            if (!user) return 'signin';
+            if (profileError || !profileLoaded || !statusesLoaded) return null;
+            if (!profile) return 'name';
+            return myStatusToday() ? 'done' : 'status';
+    }
+}
+
+// Install is steps 1-3 on iPhone and step 1 on Android; the app continues the count.
+const APP_STEP_OFFSET = IS_IOS ? 3 : IS_ANDROID ? 1 : 0;
+
+function setProgress(n, total, label) {
+    ob.progress.replaceChildren();
+    if (!n) {
+        ob.progress.removeAttribute('aria-label');
+        if (label) ob.progress.append(flap(label, false));
+        return;
+    }
+    ob.progress.setAttribute('aria-label', `Step ${n} of ${total}`);
+    const bar = document.createElement('div');
+    bar.className = 'ob-segments';
+    for (let i = 1; i <= total; i++) {
+        const seg = document.createElement('span');
+        seg.className = i <= n ? 'ob-seg on' : 'ob-seg';
+        bar.append(seg);
+    }
+    ob.progress.append(flap(`${n} OF ${total}`, false), bar);
+}
+
+// Fill the card. Everything not passed is cleared, so no step leaks into the next.
+function setCard({ step, n, total, label, title, sub = '', visual = '', notes = [], primary = null, disabled = false,
+    action = null, arrow = '', back = null, exit = 'Just look at the board' }) {
+    obEl.dataset.step = step;
+    setProgress(n, total, label);
+    ob.title.textContent = title;
+    ob.sub.textContent = sub;
+    ob.sub.hidden = !sub;
+    if (typeof visual === 'string') ob.visual.innerHTML = visual; else ob.visual.replaceChildren(visual);
+    ob.visual.hidden = !visual;
+    ob.note.replaceChildren(...notes.map((text) => { const p = document.createElement('p'); p.textContent = text; return p; }));
+    ob.primary.hidden = !primary;
+    ob.primary.textContent = primary || '';
+    ob.primary.disabled = disabled;
+    obPrimaryAction = action;
+    ob.arrow.className = arrow ? `ob-arrow ${arrow}` : 'ob-arrow';
+    ob.arrow.hidden = !arrow;
+    ob.back.style.visibility = back ? 'visible' : 'hidden';
+    obBackAction = back;
+    ob.exit.hidden = !exit;
+    ob.exit.textContent = exit || '';
+}
+
+const goToStep = (step) => { saveOnboard({ step }); renderOnboard(); };
+
+function renderOnboard() {
+    if (!obOpen) return;
+    const step = onboardStep();
+    if (!step) return;                       // still loading: leave the current card alone
+    // Only rebuild when the card really changes (a rebuild would wipe a half-typed name).
+    const variant = step === 'android-install' ? (installPrompt ? 'prompt' : androidWaited ? 'manual' : 'wait')
+        : step === 'open-browser' ? String(obCopied)
+        : step === 'done' ? signatureOf(myStatusToday()) + profile.name : '';
+    const key = `${step}/${variant}`;
+    if (key === obShown) return;
+    if (obShown.split('/')[0] !== step) setMessage(ob.message, '');
+    obShown = key;
+
+    const appTotal = APP_STEP_OFFSET + 3;
+    switch (step) {
+        case 'ios-share':
+            setCard({ step, n: 1, total: 6, title: 'TAP SHARE',
+                sub: IS_IPAD ? "It's at the top of Safari." : "It's in the bar at the bottom of Safari.",
+                visual: `<div class="ob-tile">${ICON_SHARE}</div>`,
+                notes: ['No Share button? Tap the ... button first.', ALREADY_INSTALLED],
+                primary: 'I DID IT', action: () => goToStep(1), arrow: IS_IPAD ? 'top' : 'bottom' });
+            break;
+        case 'ios-add':
+            setCard({ step, n: 2, total: 6, title: 'TAP ADD TO HOME SCREEN', sub: 'Scroll down the list to find it.',
+                visual: `<div class="ob-menu" aria-hidden="true"><div class="ob-menu-row">Add Bookmark</div>`
+                    + `<div class="ob-menu-row on">Add to Home Screen${ICON_ADD}</div><div class="ob-menu-row">Find on Page</div></div>`,
+                primary: 'I DID IT', action: () => goToStep(2), back: () => goToStep(0) });
+            break;
+        case 'ios-open':
+            setCard({ step, n: 3, total: 6, title: 'TAP ADD', sub: 'Then open SKISTATUS from your home screen.',
+                visual: `<div class="ob-menu" aria-hidden="true"><div class="ob-menu-row head"><span>Cancel</span><span class="on">Add</span></div></div>${APP_ICON}`,
+                notes: ['You sign in inside the app, not in this tab.'], back: () => goToStep(1) });
+            break;
+        case 'open-browser': {
+            const browser = SITUATION === 'ios-other' ? 'Safari' : 'Chrome';
+            const url = document.createElement('div');
+            url.className = 'ob-url';
+            url.textContent = SITE_URL;
+            setCard({ step, label: 'FIRST', title: `OPEN THIS IN ${browser.toUpperCase()}`,
+                sub: `Installing only works from ${browser}.`, visual: url,
+                notes: [`Copy the link, open ${browser}, paste it in the address bar.`, ALREADY_INSTALLED],
+                primary: obCopied ? 'COPIED' : 'COPY LINK', action: copyLink });
+            ob.primary.classList.toggle('copied', obCopied);
+            break;
+        }
+        case 'android-install':
+            if (installPrompt) {
+                setCard({ step, n: 1, total: 4, title: 'INSTALL SKISTATUS', sub: 'One tap puts it on your home screen.',
+                    visual: `<div class="ob-tile">${ICON_INSTALL}</div>`, notes: [ALREADY_INSTALLED],
+                    primary: 'INSTALL', action: androidInstall });
+            } else if (!androidWaited) {
+                setCard({ step, n: 1, total: 4, title: 'INSTALL SKISTATUS', sub: 'One tap puts it on your home screen.',
+                    visual: `<div class="ob-tile">${ICON_INSTALL}</div>`, notes: [ALREADY_INSTALLED],
+                    primary: 'CHECKING...', disabled: true });
+            } else {
+                // Chrome never offered its install prompt: usually because the app is already
+                // installed, sometimes because Chrome has not decided yet. Show the manual way.
+                setCard({ step, n: 1, total: 4, title: 'TAP THE MENU, THEN INSTALL APP',
+                    sub: 'Looks like it may already be installed. Open it from your home screen.',
+                    visual: `<div class="ob-menu" aria-hidden="true"><div class="ob-menu-row on">Chrome menu, top right${ICON_DOTS}</div>`
+                        + `<div class="ob-menu-row on">Install app${ICON_INSTALL}</div><div class="ob-menu-row">or: Add to Home screen</div></div>`,
+                    primary: 'I DID IT', action: () => goToStep(1), arrow: 'top' });
+            }
+            break;
+        case 'android-open':
+            setCard({ step, n: 1, total: 4, title: 'INSTALLED.', sub: 'Open SKISTATUS from your home screen.',
+                visual: APP_ICON, notes: ['You sign in inside the app, not in this tab.'], back: () => goToStep(0) });
+            break;
+        case 'desktop':
+            setCard({ step, title: 'MADE FOR YOUR PHONE', sub: "Scan this with your phone's camera.",
+                visual: `<img class="ob-qr" src="icons/qr.svg" alt="QR code for ${SITE_URL}" width="220" height="220">`,
+                notes: [SITE_URL.replace(/^https?:\/\//, '')], exit: 'Use it here anyway' });
+            break;
+        case 'signin':
+            setCard({ step, n: APP_STEP_OFFSET + 1, total: appTotal,
+                title: APP_STEP_OFFSET ? 'INSTALLED.' : 'SIGN IN', sub: APP_STEP_OFFSET ? 'Now sign in.' : 'Sign in to post your status.',
+                visual: APP_ICON, primary: 'CONTINUE WITH GOOGLE', action: () => googleSignIn(ob.message) });
+            break;
+        case 'name': {
+            const wrap = document.createElement('div');
+            wrap.className = 'ob-form';
+            const input = document.createElement('input');
+            Object.assign(input, { type: 'text', id: 'ob-name-input', maxLength: 20, placeholder: 'Your name',
+                autocomplete: 'nickname', spellcheck: false, value: suggestName() });
+            input.setAttribute('aria-label', 'Board name');
+            input.setAttribute('autocapitalize', 'words');
+            const save = () => saveName(input.value, ob.message, ob.primary);
+            input.addEventListener('keydown', (e) => { if (e.key === 'Enter') save(); });
+            wrap.append(input);
+            setCard({ step, n: APP_STEP_OFFSET + 2, total: appTotal, title: 'PICK YOUR BOARD NAME', sub: 'This is how your friends see you.',
+                visual: wrap, notes: ["1-20 characters. Letters, numbers, spaces and . - '"], primary: 'CONTINUE', action: save });
+            break;
+        }
+        case 'status': {
+            const grid = document.createElement('div');
+            grid.className = 'status-options-grid ob-form';
+            for (const [status, text] of [['skiing', 'Skiing'], ['working', 'Working'], ['later', 'Skiing Later']]) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'status-btn';
+                btn.dataset.obStatus = status;
+                btn.append(indicator({ status }), text);
+                btn.addEventListener('click', () => openStatusSheet(status));
+                grid.append(btn);
+            }
+            setCard({ step, n: APP_STEP_OFFSET + 3, total: appTotal, title: 'SET YOUR FIRST STATUS', sub: 'What are you up to today?', visual: grid });
+            break;
+        }
+        case 'done': {
+            const row = userCard(user.uid, myStatusToday(), new Map());
+            row.classList.add('ob-form');
+            setCard({ step, n: appTotal, total: appTotal, title: "YOU'RE ON THE BOARD", sub: 'Tap your row any time to change it.',
+                visual: row, primary: 'SEE THE BOARD', action: () => { saveOnboard({ done: true }); closeOnboard(); }, exit: '' });
+            break;
+        }
+    }
+    if (step !== 'open-browser') ob.primary.classList.remove('copied');
+}
+
+function openOnboard() {
+    closeSheets();
+    obOpen = true;
+    obShown = '';
+    obEl.hidden = false;
+    document.body.classList.add('ob-open');
+    renderOnboard();
+}
+
+function closeOnboard() {
+    obOpen = false;
+    obEl.hidden = true;
+    document.body.classList.remove('ob-open');
+    render();
+}
+
+// Open by itself on a first visit. Finishing or leaving is remembered.
+function maybeAutoOpenOnboard() {
+    if (obOpen || onboard.done || onboard.exited) return;
+    if (SITUATION !== 'app') {
+        if (!obAutoTried) { obAutoTried = true; openOnboard(); }
+        return;
+    }
+    if (!authReady || (user && !profileLoaded) || profileError) return;      // not known yet
+    if (!onboard.started) {
+        // Someone already set up before this flow existed: nothing to walk them through.
+        if (user && profile) { saveOnboard({ done: true }); return; }
+        saveOnboard({ started: true });
+    }
+    openOnboard();
+}
+
+async function copyLink() {
+    try {
+        await navigator.clipboard.writeText(SITE_URL);
+    } catch (err) {
+        // Older in-app browsers: select-and-copy through a temporary text box.
+        const box = document.createElement('textarea');
+        box.value = SITE_URL;
+        box.setAttribute('readonly', '');
+        box.style.position = 'fixed';
+        box.style.opacity = '0';
+        document.body.append(box);
+        box.select();
+        let ok = false;
+        try { ok = document.execCommand('copy'); } catch (e) { /* fall through */ }
+        box.remove();
+        if (!ok) {
+            setMessage(ob.message, 'Could not copy. Press and hold the link above to copy it.');
+            return;
+        }
+    }
+    obCopied = true;
+    renderOnboard();
+}
+
+async function androidInstall() {
+    const prompt = installPrompt;
+    if (!prompt) return;
+    prompt.prompt();
+    const choice = await prompt.userChoice.catch(() => null);
+    installPrompt = null;                    // a prompt can only be used once
+    if (choice && choice.outcome === 'accepted') {
+        saveOnboard({ step: 1 });
+    } else {
+        androidWaited = true;                // declined: show the menu route instead
+    }
+    renderOnboard();
+}
+
+ob.primary.addEventListener('click', () => { if (obPrimaryAction) obPrimaryAction(); });
+ob.back.addEventListener('click', () => { if (obBackAction) obBackAction(); });
+ob.exit.addEventListener('click', () => { saveOnboard({ exited: true }); closeOnboard(); });
+$('how-install-btn').hidden = SITUATION === 'app';
+$('how-install-btn').addEventListener('click', openOnboard);
+
+// Android Chrome announces that the app can be installed; "appinstalled" confirms it happened.
 window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
     installPrompt = e;
-    installBtn.hidden = false;
+    renderOnboard();
 });
-installBtn.addEventListener('click', async () => {
-    if (!installPrompt) return;
-    installPrompt.prompt();
-    await installPrompt.userChoice.catch(() => {});
+window.addEventListener('appinstalled', () => {
     installPrompt = null;
-    installBtn.hidden = true;
+    if (SITUATION === 'android') saveOnboard({ step: 1 });
+    renderOnboard();
 });
-window.addEventListener('appinstalled', () => { installBtn.hidden = true; });
+// No prompt after a few seconds: stop waiting and show the manual steps.
+setTimeout(() => { androidWaited = true; renderOnboard(); }, 4000);
 
-// iPhone Safari has no install prompt, so show a one-time pointer to the Share menu.
-if (IS_IOS_SAFARI && !IS_STANDALONE && !localStorage.getItem(IOS_HINT_KEY)) {
-    $('ios-hint').hidden = false;
-    document.body.classList.add('has-hint');
-    $('ios-hint-close').addEventListener('click', () => {
-        localStorage.setItem(IOS_HINT_KEY, '1');
-        $('ios-hint').hidden = true;
-        document.body.classList.remove('has-hint');
-    });
-}
+maybeAutoOpenOnboard();
