@@ -23,3 +23,4 @@
 2026-12-10 | BEN | skiing-later | Skiing Later with no set time shows blank on the right of the row (no 'ago' text) | Ben's preference | app.js
 2026-12-10 | BEN | auth | Google sign-in only for now; email link removed (replaces 2026-12-10 'Google + email link' rows) | simpler; email link was 5/day and dead-ended in iPhone home-screen app | app.js
 2026-12-10 | CLAUDE | go-live | Independent recheck passed (53/53 own attacks, all normal flows work); ship with known LOW issue: rename before board loads shows wrong error | rare, fix later | /private/tmp/claude-501/s/842923986913/scratchpad/check/rules_attack2.mjs
+2026-12-10 | BEN | cutover | New rules published by Ben, main pushed (15909eb) and live on GitHub Pages | go-live | SETUP.md
