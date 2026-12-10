@@ -2,26 +2,32 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>SKISTATUS</title>
+    <meta name="description" content="Who's skiing today">
+    <meta name="theme-color" content="#000000">
+    <meta name="color-scheme" content="dark">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black">
+    <meta name="apple-mobile-web-app-title" content="SKISTATUS">
+    <link rel="manifest" href="manifest.webmanifest">
+    <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+    <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=VT323&family=Share+Tech+Mono&display=swap">
     <link rel="stylesheet" href="styles.css">
 </head>
 <body>
     <div class="container">
         <header>
             <h1>SKISTATUS</h1>
-            <div class="user-controls">
-                <div class="user-info">
-                    <span id="welcome-message"></span>
-                    <span id="user-status-indicator" class="status-indicator" style="display: none;"></span>
-                </div>
-                <button id="change-status-btn" class="btn">Update Status</button>
-            </div>
         </header>
 
         <div class="legend">
             <div class="legend-item">
-                <span class="status-indicator free"></span>
+                <span class="status-indicator skiing"></span>
                 <span>Skiing</span>
             </div>
             <div class="legend-item">
@@ -29,7 +35,7 @@
                 <span>Working</span>
             </div>
             <div class="legend-item">
-                <span class="status-indicator maybe"></span>
+                <span class="status-indicator later"></span>
                 <span>Skiing Later</span>
             </div>
             <div class="legend-item">
@@ -38,44 +44,114 @@
             </div>
         </div>
 
-        <div class="reset-notice">*Status resets daily @4pm*</div>
+        <div class="reset-notice">*Statuses clear daily*</div>
 
+        <!-- Your own row: pinned above the board, one tap opens the picker -->
+        <div id="me-slot" class="me-slot"></div>
+
+        <div id="board-message" class="empty-state">Loading...</div>
         <div class="board-columns">
             <div class="column" id="column-1"></div>
             <div class="column" id="column-2"></div>
         </div>
+
+        <footer id="account-bar" class="account-bar">
+            <button id="change-name-btn" class="link-btn" hidden>Change name</button>
+            <button id="sign-out-btn" class="link-btn" hidden>Sign out</button>
+            <button id="install-btn" class="link-btn" hidden>Install</button>
+        </footer>
     </div>
 
-    <!-- Modal for status update -->
-    <div id="status-modal" class="modal">
+    <div id="ios-hint" class="ios-hint" hidden>
+        <span>Install: Share &rarr; Add to Home Screen</span>
+        <button id="ios-hint-close" class="hint-close" aria-label="Dismiss">&times;</button>
+    </div>
+
+    <div id="connection-status" class="connection-status" hidden></div>
+
+    <!-- Sign-in sheet -->
+    <div id="auth-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="auth-title">
         <div class="modal-content">
-            <h2>Update Your Status</h2>
-            <div id="name-input-section">
-                <label for="name-input">Enter your name:</label>
-                <input type="text" id="name-input" placeholder="Your name">
-                <p class="name-warning">⚠️ Choose wisely - this name is yours for eternity (or until you confess your transgressions to Ben and beg for mercy)</p>
+            <h2 id="auth-title">Sign In</h2>
+            <div id="auth-main">
+                <button id="google-btn" class="btn btn-primary btn-block">Continue with Google</button>
+                <div class="divider">or</div>
+                <form id="email-form" novalidate>
+                    <label for="email-input">Email me a sign-in link:</label>
+                    <input type="email" id="email-input" placeholder="you@example.com" autocomplete="email" inputmode="email" autocapitalize="off" spellcheck="false">
+                    <button type="submit" id="email-btn" class="btn btn-block">Send link</button>
+                </form>
             </div>
-            <div id="status-options">
-                <label>Status:</label>
-                <div class="status-options-grid">
-                    <button class="status-btn" data-status="free">
-                        <span class="status-indicator free"></span>
-                        Skiing
-                    </button>
-                    <button class="status-btn" data-status="working">
-                        <span class="status-indicator working"></span>
-                        Working
-                    </button>
-                    <button class="status-btn" data-status="maybe">
-                        <span class="status-indicator maybe"></span>
-                        Skiing Later
-                    </button>
-                </div>
-                <div class="checkbox-option">
-                    <input type="checkbox" id="backcountry-checkbox">
-                    <label for="backcountry-checkbox">Backcountry Gear</label>
-                </div>
+            <p id="auth-message" class="sheet-message" role="status"></p>
+            <div class="modal-actions">
+                <button id="auth-cancel-btn" class="btn">Close</button>
             </div>
+        </div>
+    </div>
+
+    <!-- Board name sheet -->
+    <div id="name-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="name-title">
+        <div class="modal-content">
+            <h2 id="name-title">Board Name</h2>
+            <form id="name-form" novalidate>
+                <label for="name-input">Name shown on the board:</label>
+                <input type="text" id="name-input" maxlength="20" placeholder="Your name" autocomplete="nickname" autocapitalize="words" spellcheck="false">
+                <p class="sheet-hint">1-20 characters. Letters, numbers, spaces and . - '</p>
+                <p id="name-message" class="sheet-message" role="status"></p>
+                <div class="modal-actions">
+                    <button type="submit" id="name-save-btn" class="btn btn-primary">Save</button>
+                    <button type="button" id="name-cancel-btn" class="btn">Cancel</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Status sheet -->
+    <div id="status-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="status-title">
+        <div class="modal-content">
+            <h2 id="status-title">Your Status</h2>
+            <div class="status-options-grid">
+                <button class="status-btn" data-status="skiing">
+                    <span class="status-indicator skiing"></span>
+                    Skiing
+                </button>
+                <button class="status-btn" data-status="working">
+                    <span class="status-indicator working"></span>
+                    Working
+                </button>
+                <button class="status-btn" data-status="later">
+                    <span class="status-indicator later"></span>
+                    Skiing Later
+                </button>
+            </div>
+
+            <!-- 24-hour picker. Deliberately not <input type=time>: iPhones render that as 12-hour. -->
+            <div id="later-picker" class="later-picker" hidden>
+                <div class="time-picker" id="time-picker">
+                    <div class="tp-col">
+                        <button type="button" class="tp-btn" data-step="hour-up" aria-label="Hour up">&#9650;</button>
+                        <div class="tp-value" id="tp-hour" aria-live="polite"></div>
+                        <button type="button" class="tp-btn" data-step="hour-down" aria-label="Hour down">&#9660;</button>
+                    </div>
+                    <div class="tp-colon">:</div>
+                    <div class="tp-col">
+                        <button type="button" class="tp-btn" data-step="minute-up" aria-label="Minute up">&#9650;</button>
+                        <div class="tp-value" id="tp-minute" aria-live="polite"></div>
+                        <button type="button" class="tp-btn" data-step="minute-down" aria-label="Minute down">&#9660;</button>
+                    </div>
+                </div>
+                <label class="checkbox-option" for="no-time-checkbox">
+                    <input type="checkbox" id="no-time-checkbox">
+                    <span>No set time</span>
+                </label>
+            </div>
+
+            <label class="checkbox-option" for="backcountry-checkbox">
+                <input type="checkbox" id="backcountry-checkbox">
+                <span>Backcountry Gear</span>
+            </label>
+
+            <p id="status-message" class="sheet-message" role="status"></p>
             <div class="modal-actions">
                 <button id="save-status-btn" class="btn btn-primary">Save</button>
                 <button id="cancel-btn" class="btn">Cancel</button>
@@ -83,10 +159,14 @@
         </div>
     </div>
 
-    <!-- Firebase SDK -->
-    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js"></script>
-    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-database-compat.js"></script>
-
-    <script src="app.js"></script>
+    <script>
+        // If the app module (or the Firebase SDK it imports) fails to load, say so instead of
+        // leaving "Loading..." on screen forever.
+        function appLoadFailed() {
+            var el = document.getElementById('board-message');
+            if (el) el.textContent = "Can't connect. Check your connection and reload.";
+        }
+    </script>
+    <script type="module" src="app.js" onerror="appLoadFailed()"></script>
 </body>
 </html>
