@@ -36,6 +36,7 @@ button {
 .container {
     max-width: 1200px;
     margin: 0 auto;
+    padding-bottom: 44px;              /* the end of the page clears the fixed INVITE corner */
 }
 
 header {
@@ -524,6 +525,35 @@ h1 {
     font-size: 16px;
     color: #888888;
     letter-spacing: 1px;
+}
+
+/* Invite: fixed in the bottom-left corner, clear of the phone's rounded corner and home
+   bar. Small to look at, but a full 44px target. Hidden while the setup cards show. */
+.invite-btn {
+    position: fixed;
+    left: calc(6px + env(safe-area-inset-left, 0px));
+    bottom: calc(4px + env(safe-area-inset-bottom, 0px));
+    z-index: 5;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 8px;
+    background: none;
+    border: none;
+    color: #666666;
+    font-family: 'VT323', monospace;
+    font-size: 14px;
+    letter-spacing: 1px;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.invite-btn:focus-visible {
+    outline: 2px solid #00ff00;
+    outline-offset: -2px;
+}
+
+body.ob-open .invite-btn {
+    display: none;
 }
 
 .link-btn {

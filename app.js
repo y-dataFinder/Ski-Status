@@ -40,7 +40,7 @@ const SUGGEST_STEP = 15;                    // the faded suggestion is the next 
 // Shown in the settings sheet so it is easy to tell which version a phone is running.
 // Bump it (date + a letter) whenever the app's files change; qc/2_ui_test.js checks it
 // is not older than the last commit.
-const BUILD = '2026-12-10a';
+const BUILD = '2026-12-10b';
 // Words of letters / digits / . ' - separated by single spaces (same pattern as the rules).
 const NAME_RE = /^[A-Za-z0-9.'-]+( [A-Za-z0-9.'-]+)*$/;
 const BOARD_KEY = 'skistatus.board';           // last-seen board, painted first on the next launch
@@ -722,7 +722,9 @@ function cycleStatus() {
     timeIsSet = false;
     timeDirty = false;
     clearTimeout(timeWriteTimer);
-    setMine(next, null, false, SAVE_DELAY_MS);
+    // Backcountry stays as it is for the rest of the day; a new day's first status starts
+    // with it off (`mine` is null then, because yesterday's status does not count).
+    setMine(next, null, Boolean(mine && mine.backcountry), SAVE_DELAY_MS);
 }
 // The whole row is the button (the dot is the keyboard / screen-reader handle for it).
 // The time digits, the x and the BC toggle keep their own jobs.
@@ -1322,13 +1324,15 @@ function maybeAutoOpenOnboard() {
     openOnboard();
 }
 
-async function copyLink() {
+// Put text on the clipboard. Returns true if it worked.
+async function copyText(text) {
     try {
-        await navigator.clipboard.writeText(SITE_URL);
+        await navigator.clipboard.writeText(text);
+        return true;
     } catch (err) {
         // Older in-app browsers: select-and-copy through a temporary text box.
         const box = document.createElement('textarea');
-        box.value = SITE_URL;
+        box.value = text;
         box.setAttribute('readonly', '');
         box.style.position = 'fixed';
         box.style.opacity = '0';
@@ -1337,10 +1341,31 @@ async function copyLink() {
         let ok = false;
         try { ok = document.execCommand('copy'); } catch (e) { /* fall through */ }
         box.remove();
-        if (!ok) {
-            setMessage(ob.message, 'Could not copy. Press and hold the link above to copy it.');
-            return;
+        return ok;
+    }
+}
+
+// Invite (bottom-left corner): the phone's own share sheet where there is one, otherwise
+// the link is copied. Cancelling the share sheet is not a failure, so nothing is copied then.
+const SHARE = { title: 'SKISTATUS', text: "Who's skiing today?", url: 'https://y-datafinder.github.io/Ski-Status/' };
+const inviteBtn = $('invite-btn');
+let inviteTimer = null;
+inviteBtn.addEventListener('click', async () => {
+    if (navigator.share) {
+        try { await navigator.share(SHARE); return; } catch (err) {
+            if (err && err.name === 'AbortError') return;        // the person closed the share sheet
         }
+    }
+    const ok = await copyText(SHARE.url);
+    inviteBtn.textContent = ok ? 'LINK COPIED' : 'COULD NOT COPY';
+    clearTimeout(inviteTimer);
+    inviteTimer = setTimeout(() => { inviteBtn.textContent = 'INVITE'; }, 2000);
+});
+
+async function copyLink() {
+    if (!(await copyText(SITE_URL))) {
+        setMessage(ob.message, 'Could not copy. Press and hold the link above to copy it.');
+        return;
     }
     obCopied = true;
     renderOnboard();

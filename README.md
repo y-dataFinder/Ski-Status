@@ -46,14 +46,20 @@ is heading up later (and when).
   - On a phone your own row shows `@ 13:30` without the word LATER so it stays on one
     line (the yellow dot already says it); wider screens show `LATER @ 13:30`. A long
     name pushes the time to a second line.
-  - *Backcountry gear* is a small toggle on your own row. It is off again every time
-    the status changes (deliberately not remembered).
+  - *Backcountry gear* is a small toggle on your own row. Once on, it stays on
+    through status changes for the rest of that Jackson day; the first status of a new
+    day starts with it off. Nothing about it is kept on the device.
   - On the board a timed row reads `LATER 13:30`; Later with no time shows nothing on
     the right; Skiing and Working show how long ago they were set.
 - **Stays signed in.** Sign-in is kept on the device (`browserLocalPersistence`). The
   app never signs anyone out; "Sign out" is behind "..." and a confirmation. If the
   connection or a listener drops, what is on screen stays and the app reconnects
   quietly.
+- **Invite.** A small grey `INVITE` sits fixed in the bottom-left corner (inside the
+  phone's safe area, hidden while the setup cards show). It opens the phone's share
+  sheet with the live link; where there is no share sheet, or it fails, the link is
+  copied and the button reads `LINK COPIED` for two seconds. Closing the share sheet
+  does nothing.
 - **Opens instantly.** The last-seen board and your own name are kept in `localStorage`
   and painted first, then replaced by live data. Only rows stamped with today's Jackson
   date are ever drawn, so a kept copy cannot show yesterday. A tap made with no
@@ -164,7 +170,7 @@ Both scripts run only against the emulators and reset the emulator data when the
 
 ```bash
 node qc/1_rules_test.mjs                 # 82 rules checks, no dependencies
-node qc/2_ui_test.js [screenshot-dir]    # 241 browser checks, needs the playwright package
+node qc/2_ui_test.js [screenshot-dir]    # 255 browser checks, needs the playwright package
                                          # and its full Chromium (npx playwright install chromium)
 ```
 
@@ -182,13 +188,14 @@ What they cover:
   worker; Google popup sign-in (the emulator's stand-in Google page); in-app browser
   message; board name validation and uniqueness; tapping the row or the dot (cycle
   order, one debounced write, empty ring, TAP TO SET tiles, status word after a tap,
-  pressed feedback); the once-a-day dot demo (saves nothing, stops on touch); the backcountry toggle (off on every status
-  change); the faded suggested time (own row only, saved only when tapped or
+  pressed feedback); the once-a-day dot demo (saves nothing, stops on touch); the backcountry toggle (kept through status
+  changes that day, off on a new day); the faded suggested time (own row only, saved only when tapped or
   scrolled, removed with the x) and its roll-in (value unchanged, stops on touch, off
   under reduced motion); the inline scrollable digits (full 00-23 / 00-59 ranges,
   peeking neighbours, mouse wheel, touch drag, keyboard, no page scroll while
   dragging); real touchstart/touchmove/touchend drags on the faded digits with a
-  Pixel 7 profile; the build string in settings; one-line row at 390px;
+  Pixel 7 profile; the build string in settings; the INVITE corner (share sheet, cancel,
+  copy fallback, no overlap with the footer at 390 and 375px); one-line row at 390px;
   sign-out only through settings + confirm; name not asked again on
   a second device; board painted from the kept copy with the database unreachable and
   with no connection at all; a kept copy from yesterday not shown; a new service
@@ -231,8 +238,8 @@ See SETUP.md for the manual check after cutover.
    day for the whole project (https://firebase.google.com/docs/auth/limits, checked
    2026-12-10).
 
-9. **Backcountry resets on every status change** and is kept when only the time changes
-   (changing the time is not picking a status).
+9. **Backcountry lasts the day.** Turned on, it survives status and time changes until
+   the Jackson date rolls over; a new day's first status starts with it off.
 10. **The Firebase SDK version appears in two places** (`app.js` imports and `SDK` in
     `sw.js`). If one is bumped without the other the app still works; it just loses the
     saved copy of the SDK for opening with no connection until the next visit online.

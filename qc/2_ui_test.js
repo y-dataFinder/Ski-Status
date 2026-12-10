@@ -353,7 +353,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         && roll.delay === '0.12s' && roll.iter === '1' && Math.abs(roll.moving) > 1, JSON.stringify(roll));
     check('during the roll the value is already the suggestion and nothing is accepted', roll.value === '12:15' && roll.ghost);
     st = await dbSettles((v) => v.status === 'later');
-    check('changing status puts backcountry back to OFF', st.status === 'later' && st.backcountry === false && !(await bc()).on, JSON.stringify(st));
+    check('changing status KEEPS backcountry on for the rest of the day', st.status === 'later' && st.backcountry === true && (await bc()).on, JSON.stringify(st));
     check('nothing about backcountry is kept on the device', await page.evaluate(() => Object.keys(localStorage).every((k) => !/backcountry|bc/i.test(k))));
     await page.waitForTimeout(1200);
     const ti = () => page.$eval('#time-inline', (t) => { const r = t.getBoundingClientRect(), h = t.querySelector('#wheel-hour'), m = t.querySelector('#wheel-minute'), row = document.getElementById('me-card').getBoundingClientRect();
@@ -421,8 +421,8 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     check('minutes to 30 (PageDown x10); saved', await settles('13:30') && await saves('13:30'), await tp());
     await page.waitForTimeout(500);
     st = await myStatus();
-    check('saved status has the right shape', st.name === 'Ben M.' && st.status === 'later' && st.laterTime === '13:30' && st.backcountry === false && st.date === today && Object.keys(st).length === 6, JSON.stringify(st));
-    check('none of that scrolling or key work cycled the status', (await dotIs()) === 'later');
+    check('saved status has the right shape', st.name === 'Ben M.' && st.status === 'later' && st.laterTime === '13:30' && st.backcountry === true && st.date === today && Object.keys(st).length === 6, JSON.stringify(st));
+    check('none of that scrolling or key work cycled the status', (await dotIs()).startsWith('later'));
 
     // dragging the digits must not scroll the page (short viewport so the page can scroll)
     await page.setViewportSize({ width: 390, height: 420 });
@@ -441,8 +441,11 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     check('back to 13:30', await settles('13:30') && await saves('13:30'));
 
     await page.click('#bc-toggle');
+    st = await dbSettles((v) => v.backcountry === false);
+    check('backcountry toggle (off) keeps the time (changing gear is not changing status)', st.backcountry === false && st.laterTime === '13:30', JSON.stringify(st));
+    await page.click('#bc-toggle');
     st = await dbSettles((v) => v.backcountry === true);
-    check('backcountry toggle keeps the time (changing gear is not changing status)', st.backcountry === true && st.laterTime === '13:30', JSON.stringify(st));
+    check('...and on again, time still kept', st.backcountry === true && st.laterTime === '13:30', JSON.stringify(st));
     check('tap targets >= 44px on the row (dot, BC, x)', (await smallTapTargets(page)).length === 0, (await smallTapTargets(page)).join('; '));
     check('own row is not duplicated in the board list', !(await boardNames(page)).includes('Ben M.'));
     t0 = await ti();
@@ -480,7 +483,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     await dotTo(page, 'skiing');
     const skiing = await dbSettles((v) => v.status === 'skiing');
     await page.waitForTimeout(WORD_GONE);
-    check('moving on to skiing drops laterTime and backcountry; time digits gone', skiing.status === 'skiing' && !('laterTime' in skiing) && skiing.backcountry === false && !(await vis('#time-inline')), JSON.stringify(skiing));
+    check('moving on to skiing drops laterTime but keeps backcountry on; time digits gone', skiing.status === 'skiing' && !('laterTime' in skiing) && skiing.backcountry === true && !(await vis('#time-inline')), JSON.stringify(skiing));
     check('own Skiing row shows the "ago" text again', /^(Just now|\d+[mh] ago)$/.test(await page.textContent('#me-card .last-updated')));   // clock is faked here, so the exact age varies
 
     // =====================================================================
@@ -608,6 +611,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     await page.click('#wheel-minute');
     await dbSettles((v) => typeof v.laterTime === 'string');
     await page.emulateMedia({ reducedMotion: null });
+    if (!(await myStatus()).backcountry) { await page.click('#bc-toggle'); await dbSettles((v) => v.backcountry === true); }
     await page.waitForTimeout(600);
     await page.evaluate(() => localStorage.removeItem('skistatus.board'));
     await page.reload();
@@ -623,7 +627,19 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     check('Jackson date rollover: board empties without a reload', (await page.textContent('#board-message')) === 'No one has posted today.', await page.textContent('#board-message') + '|' + await page.textContent('#me-card'));
     check('own row resets after rollover: empty ring, TAP TO SET tiles, no time digits', await page.$eval('#me-card .me-hint', (h) => h.getAttribute('aria-label') === 'TAP TO SET' && h.getClientRects().length > 0)
         && await page.$eval('#status-dot .status-indicator', (d) => d.classList.contains('none')) && !(await page.$eval('#time-inline', (t) => t.getClientRects().length > 0)));
+    // first status of the new day: backcountry starts off, although it was on yesterday
+    const bcYesterday = (await myStatus()).backcountry;
+    await page.click('#me-card .user-name');
+    const newDay = await dbSettles((v) => v.date === tomorrow);
+    check('new Jackson day: backcountry was on yesterday, the first status of the day starts with it OFF', bcYesterday === true && newDay.date === tomorrow && newDay.status === 'skiing' && newDay.backcountry === false
+        && await page.$eval('#bc-toggle', (b) => b.getAttribute('aria-pressed') === 'false'), JSON.stringify(newDay));
     await setClock(page, new Date());
+    // back to a Later status with a time for the real today, as the following checks expect
+    await page.waitForTimeout(1500);
+    await dotTo(page, 'later');
+    await page.waitForFunction(() => document.getElementById('time-inline').getClientRects().length > 0, null, { timeout: 3000 });
+    await page.click('#wheel-minute');
+    await dbSettles((v) => v.date === today && typeof v.laterTime === 'string');
 
     // Sign out: only through settings, and only after a confirmation
     const appSource = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
@@ -1264,6 +1280,80 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         check('Pixel: dragging the other way goes to earlier hours', Number((await state()).v.slice(0, 2)) < Number(s5.v.slice(0, 2)), (await state()).v);
         check('Pixel: the status was not cycled by any of the drags', await pg.$eval('#status-dot .status-indicator', (d) => d.classList.contains('later')));
         check('Pixel: no console errors', errs.length === 0, errs.join(' | '));
+        await c.close();
+    }
+
+    // =====================================================================
+    // 13. Invite control in the bottom-left corner (share sheet, or copy the link)
+    // =====================================================================
+    {
+        const LIVE = 'https://y-datafinder.github.io/Ski-Status/';
+        const c = await browser.newContext({ ...PHONE, deviceScaleFactor: 2 });
+        await skipIntro(c);
+        const pg = await c.newPage();
+        const errs = [];
+        watchConsole(pg, errs);
+        await pg.goto(APP);
+        await pg.waitForSelector('#me-card');
+        await pg.waitForSelector('.column .user-card');
+        // stand-ins for the share sheet and the clipboard, so both paths can be seen
+        const stub = (share) => pg.evaluate((kind) => {
+            window.__shared = []; window.__copied = [];
+            const fn = { ok: (d) => { window.__shared.push(d); return Promise.resolve(); },
+                cancel: (d) => { window.__shared.push(d); return Promise.reject(new DOMException('cancelled', 'AbortError')); },
+                broken: (d) => { window.__shared.push(d); return Promise.reject(new DOMException('nope', 'NotAllowedError')); }, none: undefined }[kind];
+            Object.defineProperty(navigator, 'share', { value: fn, configurable: true });
+            Object.defineProperty(navigator, 'clipboard', { value: { writeText: (t) => { window.__copied.push(t); return Promise.resolve(); } }, configurable: true });
+        }, share);
+        const seen = () => pg.evaluate(() => ({ shared: window.__shared, copied: window.__copied, text: document.getElementById('invite-btn').textContent }));
+        const geo = () => pg.evaluate(() => { const b = document.getElementById('invite-btn'), r = b.getBoundingClientRect(), cs = getComputedStyle(b);
+            const hits = [...document.querySelectorAll('#account-bar > *')].filter((e) => e.getClientRects().length > 0).map((e) => e.getBoundingClientRect())
+                .filter((f) => f.left < r.right && f.right > r.left && f.top < r.bottom && f.bottom > r.top).length;
+            return { left: r.left, gapBelow: innerHeight - r.bottom, w: r.width, h: r.height, fixed: cs.position, font: parseFloat(cs.fontSize), color: cs.color, hits,
+                footerShown: [...document.querySelectorAll('#account-bar > *')].filter((e) => e.getClientRects().length > 0).length, sideways: document.documentElement.scrollWidth > innerWidth }; });
+        let g = await geo();
+        check('INVITE sits fixed in the bottom-left corner: small grey text, hit area >= 44px', (await seen()).text === 'INVITE' && g.fixed === 'fixed' && g.left < 12 && g.gapBelow < 12 && g.gapBelow >= 0
+            && g.w >= 44 && g.h >= 44 && g.font <= 14 && g.color === 'rgb(102, 102, 102)', JSON.stringify(g));
+        check('INVITE honours the phone safe-area insets', /left:\s*calc\(6px \+ env\(safe-area-inset-left/.test(fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8'))
+            && /bottom:\s*calc\(4px \+ env\(safe-area-inset-bottom/.test(fs.readFileSync(path.join(__dirname, '..', 'styles.css'), 'utf8')));
+        await pg.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+        g = await geo();
+        check('390px: INVITE does not overlap the footer links, no sideways scroll', g.hits === 0 && g.footerShown >= 1 && !g.sideways, JSON.stringify(g));
+        if (SHOTS) { await pg.waitForTimeout(1200); await pg.screenshot({ path: path.join(SHOTS, '26_invite.png') }); }
+        await pg.setViewportSize({ width: 375, height: 667 });
+        await pg.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+        g = await geo();
+        check('375px: INVITE does not overlap the footer links, no sideways scroll', g.hits === 0 && g.footerShown >= 1 && !g.sideways, JSON.stringify(g));
+        await pg.setViewportSize({ width: 390, height: 844 });
+
+        await stub('ok');
+        await pg.click('#invite-btn');
+        await pg.waitForTimeout(150);
+        let v = await seen();
+        check('share sheet available: tap opens it with the title, text and live link; nothing copied', v.shared.length === 1 && v.shared[0].title === 'SKISTATUS' && v.shared[0].text === "Who's skiing today?"
+            && v.shared[0].url === LIVE && v.copied.length === 0 && v.text === 'INVITE', JSON.stringify(v));
+        await stub('cancel');
+        await pg.click('#invite-btn');
+        await pg.waitForTimeout(150);
+        v = await seen();
+        check('share sheet closed by the person: nothing copied, no message', v.shared.length === 1 && v.copied.length === 0 && v.text === 'INVITE', JSON.stringify(v));
+        await stub('broken');
+        await pg.click('#invite-btn');
+        await pg.waitForTimeout(150);
+        v = await seen();
+        check('share fails (not a cancel): the link is copied and "LINK COPIED" shows', v.copied.join() === LIVE && v.text === 'LINK COPIED', JSON.stringify(v));
+        await pg.waitForTimeout(2200);
+        check('the confirmation is brief: back to INVITE after 2s', (await seen()).text === 'INVITE');
+        await stub('none');
+        await pg.click('#invite-btn');
+        await pg.waitForTimeout(150);
+        v = await seen();
+        check('no share sheet on this browser: the link is copied and "LINK COPIED" shows', v.copied.join() === LIVE && v.text === 'LINK COPIED', JSON.stringify(v));
+        check('"LINK COPIED" still fits the corner without touching the footer links', (await geo()).hits === 0);
+        await pg.click('#how-install-btn');
+        await pg.waitForSelector('#onboard:not([hidden])');
+        check('INVITE is not shown over the setup cards', !(await pg.$eval('#invite-btn', (b) => b.getClientRects().length > 0)));
+        check('invite: no console errors', errs.length === 0, errs.join(' | '));
         await c.close();
     }
 
