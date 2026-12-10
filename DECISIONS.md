@@ -1,6 +1,7 @@
 # Decisions
 
 ## Open for Ben
+- 2026-12-10 | admin | Admin controls (hide/ban someone from the board) deferred to a later session; console workaround for now | DECISIONS.md
 
 ## Log
 2026-12-10 | BEN | access | Anyone with the link can join; no invite list | keep it simple for the friend group | app.js
@@ -25,3 +26,16 @@
 2026-12-10 | CLAUDE | go-live | Independent recheck passed (53/53 own attacks, all normal flows work); ship with known LOW issue: rename before board loads shows wrong error | rare, fix later | /private/tmp/claude-501/s/842923986913/scratchpad/check/rules_attack2.mjs
 2026-12-10 | BEN | cutover | New rules published by Ben, main pushed (15909eb) and live on GitHub Pages | go-live | SETUP.md
 2026-12-10 | BEN | skiing-later | Picker defaults to No set time; tapping an arrow turns a time on (replaces 'default to filled' in build spec) | Ben's preference | app.js
+2026-12-10 | BEN | skiing-later | Time set by scroll wheels like iOS alarms, split-flap styling kept; scrolling a wheel turns the time on (replaces arrow steppers) | arrows took too many taps | app.js
+2026-12-10 | BEN | phone test | Android Chrome install + Google sign-in confirmed working by Ben on his phone | real-device check | SETUP.md
+2026-12-10 | BEN | onboarding | Guided install + setup flow (one step per card, device-specific: iPhone Safari share steps, in-app browser copy link, Android install button, desktop QR, then sign in, name, first status) | Ben wants foolproof install like Wispr Flow's onboarding | app.js
+2026-12-10 | BEN | onboarding | Install-first: on phones not yet installed, full-screen install flow on first open; sign-in only inside the installed app; board viewable via small link | more friends actually install and use it; avoids Safari-only sign-ins | app.js
+2026-12-10 | BEN | onboarding | Follow Wispr Flow's onboarding pattern closely: one action per screen, gated progress, resumable, required steps, guided first status at the end (style only, no copying) | Ben's reference | https://docs.wisprflow.ai/articles/3152211871-setup-guide
+2026-12-10 | BEN | sharing | NFC sticker written with the board URL and confirmed working by Ben; QR card at skistatus_qr.png | in-person sharing at parties | skistatus_qr.png
+2026-12-10 | BEN | principle | Seamless use after install + sign-in is the top priority: never log people out, one-tap status, instant open | changing friends' habits is the hard part | DECISIONS.md
+2026-12-10 | CLAUDE | seamless | Sign-out moved behind a settings sheet with confirm; status buttons on own row (one tap); cached board painted instantly; silent service-worker updates; name asked once | applies Ben's seamless principle | app.js
+2026-12-10 | BEN | backcountry | Backcountry defaults off every time, not last value; its toggle sits apart from the status buttons (replaces 'remembers last value' row) | Ben's preference | app.js
+2026-12-10 | BEN | skiing-later | After tapping Later, a ghost '@ HH:MM' suggestion (next quarter hour) appears; tap to accept, tap again to adjust with wheels; ignored = no time | phantom-suggestion feel, fewest taps | app.js
+2026-12-10 | BEN | notifications | No push notifications for now | Ben's call | DECISIONS.md
+2026-12-10 | BEN | skiing-later | Wheels play a short nudge-and-spring-back hint the first few times they open | shows people the wheels scroll | app.js
+2026-12-10 | BEN | release | Push wheels + install flow + seamless round live without screenshot sign-off; Ben tests on his own phone first, then a friend | only Ben uses it so far; real phone beats screenshots | DECISIONS.md
