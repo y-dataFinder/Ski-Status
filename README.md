@@ -23,7 +23,8 @@ is heading up later (and when).
   `. - '`, single spaces between words. Unique regardless of case, one name per person.
   Can be changed later (footer, "Change name").
 - **Statuses.** Skiing, Working, or Skiing Later with an optional 24-hour target time
-  (06:00-18:45 in 15-minute steps), plus a Backcountry Gear flag. Your own row is pinned
+  (06:00-18:45 in 15-minute steps, set with two scroll wheels; "No set time" is the
+  default until a wheel is moved), plus a Backcountry Gear flag. Your own row is pinned
   at the top; one tap opens the picker. On the board a timed row reads `LATER 13:30`;
   Skiing Later with no time shows nothing on the right; Skiing and Working show how
   long ago they were set.
@@ -112,7 +113,7 @@ Both scripts run only against the emulators and reset the emulator data when the
 
 ```bash
 node qc/1_rules_test.mjs                 # 82 rules checks, no dependencies
-node qc/2_ui_test.js [screenshot-dir]    # 98 browser checks, needs the playwright package
+node qc/2_ui_test.js [screenshot-dir]    # 123 browser checks, needs the playwright package
                                          # and its full Chromium (npx playwright install chromium)
 ```
 
@@ -128,8 +129,8 @@ What they cover:
 - **Browser:** signed-out load with no console errors; 390x844 phone layout with no
   horizontal overflow; tap targets >= 44px; inputs >= 16px; manifest, icons and service
   worker; Google popup sign-in (the emulator's stand-in Google page); in-app browser
-  message; board name validation and uniqueness; 24-hour picker defaults, steps, wrap
-  and clamps; blank right side for untimed Skiing Later; statuses dated yesterday
+  message; board name validation and uniqueness; 24-hour scroll-wheel picker (mouse wheel, touch drag, keyboard,
+  tap a row; defaults and clamps); blank right side for untimed Skiing Later; statuses dated yesterday
   hidden; a row that does not hold its name hidden; date rollover at midnight in
   Jackson; a viewer in Tokyo, and a phone whose clock is two days fast, still get
   Jackson's real "today"; unreadable profile shows an error with retry.

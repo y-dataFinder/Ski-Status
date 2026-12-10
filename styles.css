@@ -116,7 +116,7 @@ h1 {
 
 .btn:focus-visible,
 .status-btn:focus-visible,
-.tp-btn:focus-visible,
+.wheel:focus-visible,
 .link-btn:focus-visible,
 .me-card:focus-visible {
     outline: 2px solid #00ff00;
@@ -540,45 +540,70 @@ body.has-hint {
     gap: 10px;
 }
 
+/* "No set time" ticked: dimmed, but still scrollable (scrolling turns the time back on) */
 .time-picker.disabled {
     opacity: 0.3;
-    pointer-events: none;
 }
 
-.tp-col {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 4px;
-}
-
-.tp-btn {
-    width: 72px;
-    height: 44px;
-    background-color: transparent;
+/* A wheel is a short scroll box showing 3 rows; CSS scroll-snap parks a row in the
+   centre. app.js reads which row that is. Height must stay 3 x the row height. */
+.wheel {
+    box-sizing: content-box;           /* so the border doesn't eat into the 3 rows */
+    width: 96px;
+    height: 150px;
+    overflow-y: scroll;
+    scroll-snap-type: y mandatory;
+    overscroll-behavior: contain;      /* don't drag the sheet/page along */
+    touch-action: pan-y;
+    scrollbar-width: none;
     border: 1px solid #555555;
-    color: #ffffff;
-    font-size: 16px;
-    cursor: pointer;
+    cursor: ns-resize;
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 30%, #000 70%, transparent 100%);
+    mask-image: linear-gradient(to bottom, transparent 0, #000 30%, #000 70%, transparent 100%);
 }
 
-.tp-btn:active {
-    background-color: #ffffff;
-    color: #000000;
+.wheel::-webkit-scrollbar {
+    display: none;
 }
 
-.tp-value .flap {
+/* blank row above the first and below the last value, so they can reach the centre */
+.wheel-spacer {
+    height: 50px;
+}
+
+.wheel-item {
+    height: 50px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    scroll-snap-align: center;
+    opacity: 0.3;
+    transition: opacity 0.1s linear;
+}
+
+.wheel-item.selected {
+    opacity: 1;
+}
+
+/* Mouse wheel: one notch = one row (touch flicks may travel freely) */
+@media (hover: hover) and (pointer: fine) {
+    .wheel-item {
+        scroll-snap-stop: always;
+    }
+}
+
+.wheel-item .flap {
     gap: 3px;
 }
 
-.tp-value .flap-char {
+.wheel-item .flap-char {
     width: 30px;
-    height: 46px;
-    font-size: 44px;
+    height: 44px;
+    font-size: 42px;
     border-radius: 3px;
 }
 
-.tp-value .flap-char::after {
+.wheel-item .flap-char::after {
     height: 2px;
 }
 

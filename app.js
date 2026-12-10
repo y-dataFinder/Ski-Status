@@ -437,9 +437,124 @@ const noTimeCheckbox = $('no-time-checkbox');
 const backcountryCheckbox = $('backcountry-checkbox');
 const statusMessage = $('status-message');
 
-function renderTimePicker() {
-    $('tp-hour').replaceChildren(flap(pad2(tpHour), false));
-    $('tp-minute').replaceChildren(flap(pad2(tpMinute), false));
+// --- Scroll wheels (hour, minute) ---------------------------------------------------
+// Each wheel is a scroll box with CSS scroll-snap; the row parked in the centre is the
+// value. Row i is centred when scrollTop === i * rowHeight, so the value is read back
+// with a division. No library.
+
+const clamp = (n, lo, hi) => Math.min(Math.max(n, lo), hi);
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function buildWheel(el, values) {
+    const spacer = () => {
+        const s = document.createElement('div');
+        s.className = 'wheel-spacer';
+        s.setAttribute('aria-hidden', 'true');
+        return s;
+    };
+    const items = values.map((v) => {
+        const item = document.createElement('div');
+        item.className = 'wheel-item';
+        item.id = `${el.id}-${pad2(v)}`;
+        item.setAttribute('role', 'option');
+        item.append(flap(pad2(v), false));
+        return item;
+    });
+    el.append(spacer(), ...items, spacer());
+
+    const wheel = { el, values, index: 0 };
+    let settleTimer = null;
+    let travellingTo = null;     // scrollTop a key press / tap is animating towards, if any
+    const last = values.length - 1;
+    const rowHeight = () => items[0].offsetHeight || 50;
+    const nearest = () => clamp(Math.round(el.scrollTop / rowHeight()), 0, last);
+
+    // Highlight row i (the others fade) and tell screen readers which one is active.
+    const mark = (i) => {
+        items.forEach((item, j) => {
+            item.classList.toggle('selected', j === i);
+            item.setAttribute('aria-selected', String(j === i));
+        });
+        el.setAttribute('aria-activedescendant', items[i].id);
+    };
+
+    // Take whatever row is in the centre as the value. A changed value means the person
+    // moved the wheel, which switches the time on.
+    wheel.commit = () => {
+        clearTimeout(settleTimer);
+        travellingTo = null;
+        const i = nearest();
+        if (i !== wheel.index) {
+            wheel.index = i;
+            noTimeCheckbox.checked = false;
+        }
+        mark(wheel.index);
+        syncTime();
+    };
+
+    // Put row i in the centre. Only works while the wheel is on screen.
+    wheel.setIndex = (i, smooth = false) => {
+        wheel.index = clamp(i, 0, last);
+        mark(wheel.index);
+        const top = wheel.index * rowHeight();
+        const animate = smooth && !reducedMotion && Math.abs(el.scrollTop - top) > 1;
+        travellingTo = animate ? top : null;
+        el.scrollTo({ top, behavior: animate ? 'smooth' : 'instant' });
+        syncTime();
+    };
+    // Choose a value without scrolling (for while the wheel is hidden); place() scrolls to it.
+    wheel.preset = (v) => { wheel.index = Math.max(0, values.indexOf(v)); mark(wheel.index); };
+    wheel.place = () => wheel.setIndex(wheel.index);
+    wheel.value = () => values[wheel.index];
+
+    // While scrolling, the highlight follows the centre row; the value is committed when
+    // the scroll settles. "scrollend" says so directly where supported; the timer covers
+    // browsers without it (older Safari).
+    // While a key press / tap is still animating to its row, the rows passing through the
+    // centre are not the answer (and pressing a key again interrupts the animation, which
+    // also fires "scrollend"), so those are ignored until the wheel arrives or goes quiet.
+    el.addEventListener('scroll', () => {
+        if (travellingTo === null) mark(nearest());
+        clearTimeout(settleTimer);
+        settleTimer = setTimeout(wheel.commit, 150);
+    }, { passive: true });
+    el.addEventListener('scrollend', () => {
+        if (travellingTo === null || Math.abs(el.scrollTop - travellingTo) <= 1) wheel.commit();
+    });
+
+    // Any deliberate gesture on a wheel switches the time on, even if it ends on the same row.
+    const timeOn = () => { noTimeCheckbox.checked = false; syncTime(); };
+    const byHand = () => { travellingTo = null; timeOn(); };     // a finger or mouse wheel takes over
+    el.addEventListener('wheel', byHand, { passive: true });
+    el.addEventListener('touchmove', byHand, { passive: true });
+    el.addEventListener('click', (e) => {
+        const item = e.target.closest('.wheel-item');
+        if (!item) return;
+        timeOn();
+        wheel.setIndex(items.indexOf(item), true);      // tap a faded row to bring it to the centre
+    });
+    el.addEventListener('keydown', (e) => {
+        const target = { ArrowUp: wheel.index - 1, ArrowDown: wheel.index + 1,
+            PageUp: wheel.index - 3, PageDown: wheel.index + 3, Home: 0, End: last }[e.key];
+        if (target === undefined) return;
+        e.preventDefault();
+        timeOn();
+        wheel.setIndex(target, true);
+    });
+
+    mark(0);
+    return wheel;
+}
+
+const HOUR_VALUES = Array.from({ length: HOUR_MAX - HOUR_MIN + 1 }, (_, i) => HOUR_MIN + i);
+const MINUTE_VALUES = Array.from({ length: 60 / MINUTE_STEP }, (_, i) => i * MINUTE_STEP);
+const hourWheel = buildWheel($('wheel-hour'), HOUR_VALUES);
+const minuteWheel = buildWheel($('wheel-minute'), MINUTE_VALUES);
+
+// Copy the wheels' values into tpHour/tpMinute and refresh the dimmed state.
+function syncTime() {
+    tpHour = hourWheel.value();
+    tpMinute = minuteWheel.value();
     timePicker.classList.toggle('disabled', noTimeCheckbox.checked);
     timePicker.dataset.value = `${pad2(tpHour)}:${pad2(tpMinute)}`;
 }
@@ -451,7 +566,14 @@ function selectStatus(status) {
         b.classList.toggle('selected', on);
         b.setAttribute('aria-pressed', String(on));
     });
+    const wasHidden = laterPicker.hidden;
     laterPicker.hidden = status !== 'later';
+    if (status === 'later' && wasHidden) {
+        // A hidden box cannot be scrolled, so the wheels are positioned (instantly, no
+        // animation) at the moment they appear.
+        hourWheel.place();
+        minuteWheel.place();
+    }
     setMessage(statusMessage, '');
 }
 
@@ -469,29 +591,19 @@ function openStatusSheet() {
     } else {
         ({ hour: tpHour, minute: tpMinute } = defaultLaterTime());
     }
-    // Time is optional and off by default; tapping an arrow turns it on.
+    // Time is optional and off by default; moving a wheel turns it on.
     noTimeCheckbox.checked = !existing;
-    renderTimePicker();
-    selectStatus(current ? current.status : null);
-    openSheet($('status-modal'));
+    hourWheel.preset(tpHour);
+    minuteWheel.preset(tpMinute);
+    syncTime();
+    laterPicker.hidden = true;
+    openSheet($('status-modal'));                    // sheet first: wheels need to be on screen
+    selectStatus(current ? current.status : null);   // reveals + positions the wheels if "later"
 }
 
 statusBtns.forEach((btn) => btn.addEventListener('click', () => selectStatus(btn.dataset.status)));
 
-timePicker.addEventListener('click', (e) => {
-    const btn = e.target.closest('.tp-btn');
-    if (!btn) return;
-    noTimeCheckbox.checked = false;
-    const hours = HOUR_MAX - HOUR_MIN + 1;
-    switch (btn.dataset.step) {
-        case 'hour-up': tpHour = HOUR_MIN + (tpHour - HOUR_MIN + 1) % hours; break;
-        case 'hour-down': tpHour = HOUR_MIN + (tpHour - HOUR_MIN - 1 + hours) % hours; break;
-        case 'minute-up': tpMinute = (tpMinute + MINUTE_STEP) % 60; break;
-        case 'minute-down': tpMinute = (tpMinute - MINUTE_STEP + 60) % 60; break;
-    }
-    renderTimePicker();
-});
-noTimeCheckbox.addEventListener('change', renderTimePicker);
+noTimeCheckbox.addEventListener('change', syncTime);     // ticking it keeps the wheel positions
 
 $('cancel-btn').addEventListener('click', closeSheets);
 
@@ -508,6 +620,11 @@ $('save-status-btn').addEventListener('click', () => {
         date: denverToday(),
         updatedAt: serverTimestamp(),
     };
+    if (selectedStatus === 'later') {
+        // Saved mid-scroll? Take the rows that are in the centre right now.
+        hourWheel.commit();
+        minuteWheel.commit();
+    }
     if (selectedStatus === 'later' && !noTimeCheckbox.checked) {
         entry.laterTime = `${pad2(tpHour)}:${pad2(tpMinute)}`;
     }

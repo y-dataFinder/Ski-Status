@@ -231,22 +231,100 @@ async function googleSignIn(page) {
     const tp = () => page.$eval('#time-picker', (e) => e.dataset.value);
     check('default = next quarter hour in Jackson (12:07 -> 12:15)', (await tp()) === '12:15', await tp());
     check('No set time is checked by default', await page.isChecked('#no-time-checkbox'));
-    await page.click('[data-step=hour-up]');
-    check('tapping an arrow turns the time on', !(await page.isChecked('#no-time-checkbox')));
-    await page.click('[data-step=minute-up]');
-    check('steppers: hour up, minute up -> 13:30', (await tp()) === '13:30', await tp());
-    for (let i = 0; i < 6; i++) await page.click('[data-step=hour-up]');
-    check('hour wraps 18 -> 06', (await tp()) === '06:30', await tp());
-    await page.click('[data-step=hour-down]');
-    check('hour wraps 06 -> 18', (await tp()) === '18:30', await tp());
-    await page.click('[data-step=minute-up]'); await page.click('[data-step=minute-up]');
-    check('minutes step 00/15/30/45 and wrap', (await tp()) === '18:00', await tp());
-    await page.click('[data-step=minute-down]');
-    check('max is 18:45', (await tp()) === '18:45', await tp());
-    for (let i = 0; i < 5; i++) await page.click('[data-step=hour-down]');
-    await page.click('[data-step=minute-down]');
+
+    // ---- scroll wheels
+    const wheelInfo = (id) => page.$eval(id, (w) => ({
+        role: w.getAttribute('role'), tab: w.tabIndex, label: w.getAttribute('aria-label'),
+        options: [...w.querySelectorAll('[role=option]')].map((o) => o.textContent),
+        selected: [...w.querySelectorAll('[aria-selected=true]')].map((o) => o.textContent).join(','),
+        active: (document.getElementById(w.getAttribute('aria-activedescendant')) || {}).textContent,
+        scrollTop: w.scrollTop, height: w.clientHeight, row: w.querySelector('.wheel-item').offsetHeight,
+        snap: getComputedStyle(w).scrollSnapType, width: w.getBoundingClientRect().width,
+        fadedOpacity: getComputedStyle(w.querySelector('.wheel-item:not(.selected)')).opacity,
+        centred: (() => { const r = w.getBoundingClientRect(), c = w.querySelector('.selected').getBoundingClientRect(); return Math.abs((r.top + r.bottom) / 2 - (c.top + c.bottom) / 2) <= 1; })(),
+    }));
+    let hw = await wheelInfo('#wheel-hour'), mw = await wheelInfo('#wheel-minute');
+    check('no arrow buttons left; two wheels instead', (await page.$$('.tp-btn')).length === 0 && (await page.$$('.wheel')).length === 2);
+    check('hour wheel lists 06-18, minute wheel 00/15/30/45', hw.options.join() === '06,07,08,09,10,11,12,13,14,15,16,17,18' && mw.options.join() === '00,15,30,45');
+    check('wheels are focusable listboxes with labels and an active option', hw.role === 'listbox' && mw.role === 'listbox' && hw.tab === 0 && mw.tab === 0
+        && /Hour/.test(hw.label) && /Minute/.test(mw.label) && hw.selected === '12' && hw.active === '12' && mw.selected === '15' && mw.active === '15', JSON.stringify([hw, mw]));
+    check('wheels use CSS scroll-snap and show 3 rows', hw.snap.startsWith('y') && hw.height === 3 * hw.row && mw.height === 3 * mw.row, `${hw.snap} ${hw.height} ${hw.row}`);
+    check('opened already positioned on 12:15 (no animation), centre row centred', hw.scrollTop === 6 * hw.row && mw.scrollTop === 1 * mw.row && hw.centred && mw.centred, `${hw.scrollTop} ${mw.scrollTop}`);
+    check('centre row is full-strength flap tiles, rows above/below faded', Number(hw.fadedOpacity) < 0.5
+        && await page.$eval('#wheel-hour .selected', (e) => getComputedStyle(e).opacity === '1' && e.querySelectorAll('.flap-char').length === 2));
+    check('wheel rows are >= 44px tall and wide', hw.row >= 44 && hw.width >= 44 && mw.width >= 44);
+    const dimmed = () => page.$eval('#time-picker', (e) => e.classList.contains('disabled') && getComputedStyle(e).pointerEvents !== 'none' && Number(getComputedStyle(e).opacity) < 0.5);
+    check('with No set time ticked the wheels are dimmed but still usable', await dimmed());
+
+    // Wait for the wheels to settle on a value (the app commits on scroll end).
+    const settles = (v) => page.waitForFunction((want) => document.getElementById('time-picker').dataset.value === want, v, { timeout: 5000 }).then(() => true, () => false);
+    const centre = async (id) => { const b = await page.locator(id).boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
+    // Mouse wheel / trackpad: scroll by a number of rows.
+    const spin = async (id, rows) => { const c = await centre(id); await page.mouse.move(c.x, c.y); await page.mouse.wheel(0, rows * hw.row); };
+    // Finger drag on a touch screen (Chromium's synthetic touch scroll): positive rows = later values.
+    const cdp = await ctx.newCDPSession(page);
+    const drag = async (id, rows) => { const c = await centre(id); await cdp.send('Input.synthesizeScrollGesture', { x: c.x, y: c.y, yDistance: -rows * hw.row, gestureSourceType: 'touch', speed: 300 }); };
+
+    await spin('#wheel-hour', 1);
+    check('mouse wheel: hour scrolls one row and settles on 13', await settles('13:15'), await tp());
+    check('one scroll gesture turns the time on (No set time unticked, wheels not dimmed)', !(await page.isChecked('#no-time-checkbox')) && !(await dimmed()));
+    await spin('#wheel-minute', 1);
+    check('mouse wheel: minute scrolls to 30 -> 13:30', await settles('13:30'), await tp());
+    hw = await wheelInfo('#wheel-hour');
+    check('after settling the wheel rests exactly on a row, highlighted and announced', hw.scrollTop === 7 * hw.row && hw.selected === '13' && hw.active === '13' && hw.centred, JSON.stringify(hw.scrollTop));
+
+    await page.check('#no-time-checkbox');
+    check('ticking No set time again keeps the wheel positions and dims them', (await tp()) === '13:30' && (await wheelInfo('#wheel-hour')).scrollTop === 7 * hw.row && await dimmed());
+    await drag('#wheel-minute', 1);
+    check('touch drag while dimmed: wheel still scrolls (30 -> 45) and the time comes back on', await settles('13:45') && !(await page.isChecked('#no-time-checkbox')), await tp());
+    await drag('#wheel-hour', -3);
+    check('touch drag: hour back three rows (13 -> 10)', await settles('10:45'), await tp());
+
+    await spin('#wheel-hour', 30);
+    check('non-looping: scrolling past the end stops at 18', await settles('18:45'), await tp());
+    check('max is 18:45', (await tp()) === '18:45');
+    await spin('#wheel-hour', -30);
+    await spin('#wheel-minute', -30);
+    check('non-looping: scrolling past the start stops at 06:00', await settles('06:00'), await tp());
+
+    await page.focus('#wheel-hour');
+    await page.keyboard.press('End');
+    check('keyboard: End -> 18', await settles('18:00'), await tp());
+    await page.keyboard.press('Home');
+    check('keyboard: Home -> 06', await settles('06:00'), await tp());
+    for (let k = 0; k < 8; k++) await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowUp');
+    check('keyboard: ArrowDown x8, ArrowUp -> 13', await settles('13:00'), await tp());
+    await page.keyboard.press('Home'); await page.keyboard.press('ArrowUp');
+    check('keyboard: ArrowUp at the first row stays on 06', await settles('06:00'), await tp());
+    for (let k = 0; k < 7; k++) await page.keyboard.press('ArrowDown');
+    await page.focus('#wheel-minute');
+    await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowDown');
+    check('keyboard: minute ArrowDown x2 -> 13:30', await settles('13:30'), await tp());
+    await page.waitForTimeout(600);
+    check('keyboard move ends exactly on the row', (await wheelInfo('#wheel-minute')).scrollTop === 2 * hw.row && (await wheelInfo('#wheel-hour')).scrollTop === 7 * hw.row);
+
+    await page.click('#wheel-minute-45');
+    check('tapping the faded row below brings it to the centre (-> 13:45)', await settles('13:45'), await tp());
+    await page.waitForTimeout(600);
+    await page.click('#wheel-minute-30');
+    check('tapping the faded row above brings it back (-> 13:30)', await settles('13:30'), await tp());
+    await page.waitForTimeout(600);
+    await page.check('#no-time-checkbox');
+    await page.click('#wheel-hour-13');
+    check('a gesture that ends on the same row still turns the time on', !(await page.isChecked('#no-time-checkbox')) && (await tp()) === '13:30');
+    await page.waitForTimeout(400);
     check('picker shows 24h digits as tiles (13:30)', (await tp()) === '13:30'
-        && (await page.$eval('#tp-hour', (e) => e.textContent)) === '13' && (await page.$eval('#tp-minute', (e) => e.textContent)) === '30');
+        && (await page.$eval('#wheel-hour .selected', (e) => e.textContent)) === '13' && (await page.$eval('#wheel-minute .selected', (e) => e.textContent)) === '30');
+    if (SHOTS) {
+        // 2x screenshot of the sheet for review
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+        await page.waitForTimeout(300);
+        await page.screenshot({ path: path.join(SHOTS, '9_wheel_picker.png') });
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+        await page.waitForTimeout(300);
+        check('wheels kept their place through the screenshot', (await wheelInfo('#wheel-hour')).scrollTop === 7 * hw.row && (await tp()) === '13:30');
+    }
     check('tap targets >= 44px (status sheet)', (await smallTapTargets(page)).length === 0, (await smallTapTargets(page)).join('; '));
     check('status sheet fits the 844px viewport', await page.$eval('#status-modal .modal-content', (el) => el.scrollHeight <= el.clientHeight + 1 && el.getBoundingClientRect().top >= 0));
     await shot(page, '3_status_sheet_later_picker.png');
@@ -265,6 +343,8 @@ async function googleSignIn(page) {
     // Reopen: values are prefilled; switch to "No set time"
     await page.click('#me-card');
     await page.waitForSelector('#status-modal.active');
+    check('reopening positions the wheels on the saved time, time on', (await page.$eval('#wheel-hour', (w) => w.scrollTop / w.querySelector('.wheel-item').offsetHeight)) === 7
+        && (await page.$eval('#wheel-minute', (w) => w.scrollTop / w.querySelector('.wheel-item').offsetHeight)) === 2 && !(await page.isChecked('#no-time-checkbox')));
     check('reopening prefills later / 13:30 / backcountry', (await tp()) === '13:30'
         && await page.$eval('.status-btn[data-status=later]', (e) => e.classList.contains('selected'))
         && await page.isChecked('#backcountry-checkbox'));
@@ -466,7 +546,7 @@ async function googleSignIn(page) {
     check('iPhone Safari: Google sign-in enabled, no message', await (async () => {
         await s.click('#me-card'); const d = await s.$eval('#google-btn', (e) => !e.disabled) && (await s.textContent('#auth-message')) === ''; await s.click('#auth-cancel-btn'); return d; })());
     check('tap targets >= 44px (hint visible)', (await smallTapTargets(s)).length === 0, (await smallTapTargets(s)).join('; '));
-    await shot(s, '9_iphone_hint.png');
+    await shot(s, '10_iphone_hint.png');
     await s.click('#ios-hint-close');
     await s.reload();
     await s.waitForSelector('.column .user-card');

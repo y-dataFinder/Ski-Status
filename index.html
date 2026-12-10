@@ -119,20 +119,13 @@
                 </button>
             </div>
 
-            <!-- 24-hour picker. Deliberately not <input type=time>: iPhones render that as 12-hour. -->
+            <!-- 24-hour scroll-wheel picker. Deliberately not <input type=time>: iPhones render that as 12-hour. -->
             <div id="later-picker" class="later-picker" hidden>
                 <div class="time-picker" id="time-picker">
-                    <div class="tp-col">
-                        <button type="button" class="tp-btn" data-step="hour-up" aria-label="Hour up">&#9650;</button>
-                        <div class="tp-value" id="tp-hour" aria-live="polite"></div>
-                        <button type="button" class="tp-btn" data-step="hour-down" aria-label="Hour down">&#9660;</button>
-                    </div>
-                    <div class="tp-colon">:</div>
-                    <div class="tp-col">
-                        <button type="button" class="tp-btn" data-step="minute-up" aria-label="Minute up">&#9650;</button>
-                        <div class="tp-value" id="tp-minute" aria-live="polite"></div>
-                        <button type="button" class="tp-btn" data-step="minute-down" aria-label="Minute down">&#9660;</button>
-                    </div>
+                    <!-- Scroll wheels; app.js fills in the rows (hours 06-18, minutes 00/15/30/45) -->
+                    <div class="wheel" id="wheel-hour" role="listbox" tabindex="0" aria-label="Hour (24-hour)"></div>
+                    <div class="tp-colon" aria-hidden="true">:</div>
+                    <div class="wheel" id="wheel-minute" role="listbox" tabindex="0" aria-label="Minute"></div>
                 </div>
                 <label class="checkbox-option" for="no-time-checkbox">
                     <input type="checkbox" id="no-time-checkbox">
