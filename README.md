@@ -77,15 +77,27 @@ is heading up later (and when).
 - **Guided install and setup.** On a first visit a full-screen card opens, chosen from
   where the page is running. There are no step counters.
   - Not installed yet (iPhone, Android, desktop): first a WHY screen. "See who's on
-    the hill, and when.", a three-row made-up sample board (dashed frame, EXAMPLE tag, names
-    ALEX / SAM / JO) whose tiles flip once, a small "Tap your dot to tell your crew.", and one
-    button, ADD TO HOME SCREEN. On Android that button is Chrome's real install prompt
-    when Chrome offers one; otherwise it moves on to the install card.
+    the hill, and when.", a small board whose tiles flip once, a small "Tap your dot to
+    tell your crew.", and one button. The board is today's REAL board when anyone has
+    posted: up to three people (skiing first, then later by time, then working) and a
+    line such as "4 on the hill today" (skiing + later). It reads the same public
+    `/statuses` data, date and name filter as the main board, needs no sign-in, uses
+    the stored copy of today's board at once, and keeps following live changes. When
+    nobody has posted today, the read fails, or nothing has arrived after 1.5 seconds
+    (`WHY_WAIT_MS`), it shows the made-up example instead (dashed frame, EXAMPLE tag,
+    ALEX / SAM / JO) and stays on it. Names are written with `textContent`, never as
+    HTML. The button says what comes next: "GET IT · 3 TAPS" (Safari 26), "GET IT ·
+    2 TAPS" (older Safari, Chrome on iPhone, iPad), "GET THE APP" on Android (Chrome's
+    real install prompt when Chrome offers one; otherwise the install card), and
+    "ADD TO HOME SCREEN" on desktop.
   - iPhone/iPad, HOW screen: one instruction dominates. Step 1 is written huge in the
     top half of the screen (the share sheet covers the bottom half), with the button
     drawn the way the browser draws it; the later steps are small lines under it; a
     thick, slowly bouncing arrow runs from step 1 to the real button on the person's
-    screen. Nothing in the steps is a button or reacts to a tap. The only controls are
+    screen. Nothing in the steps is a button. A tap on the instructions (people tap
+    the drawn three dots) goes nowhere: for about two seconds the big arrow turns
+    green and jumps harder, and "Down there" (or "Up there") shows beside the step;
+    under reduced motion it only turns green. The only controls are
     two quiet links low down: "Added it? Open SKISTATUS from your home screen" and
     "Just look at the board". The card is chosen from the browser's name
     (`IOS_VARIANT`):
@@ -194,7 +206,7 @@ Both scripts run only against the emulators and reset the emulator data when the
 
 ```bash
 node qc/1_rules_test.mjs                 # 82 rules checks, no dependencies
-node qc/2_ui_test.js [screenshot-dir]    # 304 browser checks, needs the playwright package
+node qc/2_ui_test.js [screenshot-dir]    # 332 browser checks, needs the playwright package
                                          # and its full Chromium (npx playwright install chromium)
 ```
 

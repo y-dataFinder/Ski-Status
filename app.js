@@ -40,7 +40,7 @@ const SUGGEST_STEP = 15;                    // the faded suggestion is the next 
 // Shown in the settings sheet so it is easy to tell which version a phone is running.
 // Bump it (date + a letter) whenever the app's files change; qc/2_ui_test.js checks it
 // is not older than the last commit.
-const BUILD = '2026-12-10f';
+const BUILD = '2026-12-10g';
 // Words of letters / digits / . ' - separated by single spaces (same pattern as the rules).
 const NAME_RE = /^[A-Za-z0-9.'-]+( [A-Za-z0-9.'-]+)*$/;
 const BOARD_KEY = 'skistatus.board';           // last-seen board, painted first on the next launch
@@ -466,6 +466,10 @@ function renderMe(mine) {
     updateTimeInline(mine && !word && mine.status === 'later' ? mine : null);
 }
 
+const validToday = ([, s], today) => s && typeof s === 'object' && s.date === today && typeof s.name === 'string' && STATUSES.includes(s.status);
+// [uid, status] pairs that belong on today's board (also used by the WHY screen's preview).
+const todaysRows = (today) => Object.entries(statuses).filter((row) => validToday(row, today) && names[nameKeyOf(row[1].name)] === row[0]);
+
 function render() {
     const today = denverToday();
     lastRenderedDate = today;
@@ -475,8 +479,8 @@ function render() {
     // wiped: yesterday's entries just stop matching.
     // A row must also hold the reservation for the name it shows (/names), so two people
     // can never appear under the same name. The rules enforce this too.
-    const valid = ([, s]) => s && typeof s === 'object' && s.date === today && typeof s.name === 'string' && STATUSES.includes(s.status);
-    const todays = Object.entries(statuses).filter((row) => valid(row) && names[nameKeyOf(row[1].name)] === row[0]);
+    const valid = (row) => validToday(row, today);
+    const todays = todaysRows(today);
     const mine = myUid && valid([myUid, statuses[myUid]]) ? statuses[myUid] : null;
     const signatures = new Map(todays.map(([uid, s]) => [uid, signatureOf(s)]));
     if (mine) signatures.set(myUid, signatureOf(mine));
@@ -509,6 +513,7 @@ function render() {
 
     maybeAutoOpenOnboard();
     renderOnboard();
+    updateWhy();
 }
 
 // ---------------------------------------------------------------------------
@@ -1220,38 +1225,87 @@ const IOS_HOW = {
 // Made-up people, so nobody mistakes the preview for the real board.
 const SAMPLE_BOARD = [['skiing', 'ALEX', 'SKIING'], ['later', 'SAM', '@ 10:30'], ['working', 'JO', 'WORKING']];
 
-function buildWhy() {
-    const wrap = document.createElement('div');
-    wrap.className = 'ob-why';
-    const board = document.createElement('div');
+// The WHY screen's board. It shows today's REAL board (up to three people and a count)
+// when there is one, because "your friends are on here" is the reason to install. The
+// made-up example is the fallback: nobody has posted today, the read failed, or it has
+// taken more than WHY_WAIT_MS. The screen never waits on the network, and a stored copy
+// of today's board is used at once.
+const WHY_WAIT_MS = 1500;
+const WHY_ORDER = { skiing: 0, later: 1, working: 2 };
+let whyMode = '';               // what the WHY board is showing: '' (undecided), 'real' or 'example'
+let whyShown = '';              // the rows painted, to skip repaints that change nothing
+let whyTimer = null;
+
+function whyRow(status, name, text, backcountry) {
+    const row = document.createElement('div');
+    row.className = 'ob-sample-row';
+    const who = document.createElement('span');
+    who.className = 'ob-sample-name';
+    who.textContent = name;                               // people type their own names: text only, never HTML
+    row.append(indicator({ status, backcountry }), who, flap(text, true));     // the tiles flip once, then stay still
+    return row;
+}
+
+function paintWhyExample(board) {
+    whyMode = 'example';
     board.className = 'ob-sample';
-    board.setAttribute('role', 'img');
     board.setAttribute('aria-label', 'Example board: Alex is skiing, Sam is skiing later at 10:30, Jo is working');
     const tag = document.createElement('span');
     tag.className = 'ob-sample-tag';
     tag.textContent = 'EXAMPLE';
-    board.append(tag);
-    for (const [status, name, text] of SAMPLE_BOARD) {
-        const row = document.createElement('div');
-        row.className = 'ob-sample-row';
-        const dot = document.createElement('span');
-        dot.className = `status-indicator ${status}`;
-        const who = document.createElement('span');
-        who.className = 'ob-sample-name';
-        who.textContent = name;
-        row.append(dot, who, flap(text, true));           // the tiles flip once, then stay still
-        board.append(row);
-    }
+    board.replaceChildren(tag, ...SAMPLE_BOARD.map(([status, name, text]) => whyRow(status, name, text, false)));
+}
+
+function paintWhyReal(board, rows) {
+    const time = (s) => (s.status === 'later' && /^\d\d:\d\d$/.test(s.laterTime || '') ? s.laterTime : '');
+    // skiing first, then later (earliest time first, no time last), then working
+    const sorted = rows.map(([, s]) => s).sort((a, b) => WHY_ORDER[a.status] - WHY_ORDER[b.status]
+        || (time(a) || '99').localeCompare(time(b) || '99') || a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
+    const onHill = sorted.filter((s) => s.status !== 'working').length;
+    const top = sorted.slice(0, 3);
+    const shown = JSON.stringify([top.map((s) => [s.name, signatureOf(s)]), onHill]);
+    if (whyMode === 'real' && shown === whyShown) return;
+    whyMode = 'real';
+    whyShown = shown;
+    board.className = 'ob-sample real';
+    board.setAttribute('aria-label', "Today's board");
+    const count = document.createElement('p');
+    count.className = 'ob-sample-count';
+    count.textContent = onHill > 0 ? `${onHill} on the hill today` : 'Nobody on the hill yet today';
+    board.replaceChildren(...top.map((s) => whyRow(s.status, s.name,
+        s.status === 'later' ? (time(s) ? `@ ${time(s)}` : 'LATER') : s.status.toUpperCase(), s.backcountry)), count);
+}
+
+// Called when the WHY card is built and again whenever board data arrives.
+function updateWhy() {
+    const board = document.getElementById('ob-why-board');
+    if (!board || whyMode === 'example') return;          // once the example is up it stays (no late jump)
+    const today = denverToday();
+    const live = statusesLoaded && namesLoaded && !boardError;
+    if (!live && cacheDate !== today) return;             // nothing known yet: the timer decides
+    const rows = todaysRows(today);
+    if (rows.length) paintWhyReal(board, rows);
+    else if (live) paintWhyExample(board);                // really nobody today
+}
+
+function buildWhy() {
+    const wrap = document.createElement('div');
+    wrap.className = 'ob-why';
+    const board = document.createElement('div');
+    board.id = 'ob-why-board';
+    board.className = 'ob-sample waiting';                // keeps its space while undecided
+    board.setAttribute('role', 'img');
     const pitch = document.createElement('p');
     pitch.className = 'ob-pitch';
     pitch.textContent = 'Tap your dot to tell your crew.';
     wrap.append(board, pitch);
+    whyMode = '';
+    whyShown = '';
+    clearTimeout(whyTimer);
+    whyTimer = setTimeout(() => { if (!whyMode && board.isConnected) paintWhyExample(board); }, WHY_WAIT_MS);
     return wrap;
 }
 
-// One instruction dominates: step 1, written huge, with the button drawn the way the
-// browser draws it. The later steps are small lines under it. Nothing here is a button,
-// and nothing here reacts to a tap. A thick arrow runs from step 1 to the real button.
 function buildHow(variant) {
     const { point, where, more } = IOS_HOW[variant];
     // a small arrow in the line itself, so "below" / "up top" points at the browser's bar
@@ -1263,11 +1317,27 @@ function buildHow(variant) {
     const wrap = document.createElement('div');
     wrap.className = 'ob-how';
     wrap.innerHTML = `<p class="ob-step1${more ? '' : ' share'}"><span class="ob-step1-text">${first}</span></p>`
+        + `<p class="ob-there" aria-live="polite"></p>`
         + `<p class="ob-then">then</p><ol class="ob-steps" start="2">${later.map((text, i) => `<li><span class="ob-step-n">${i + 2}</span>${text}</li>`).join('')}</ol>`
         + `<div class="ob-point ${point}" aria-hidden="true">`
         + `<svg class="ob-point-line" viewBox="0 0 100 100" preserveAspectRatio="none"><path vector-effect="non-scaling-stroke" d="${
             point === 'bottom' ? 'M50 0V100' : point === 'top-right' ? 'M0 100C0 45 100 55 100 0' : 'M0 0C100 0 100 20 100 100'}"/></svg>`
         + `<svg class="ob-point-head" viewBox="0 0 48 48"><path d="M5 12L24 40L43 12"/></svg></div>`;
+    // People tap the drawn button on this page instead of the browser's real one. A tap
+    // anywhere on the instructions goes nowhere: it sends the eye to the real button, by
+    // making the big arrow jump and saying "Down there" (or "Up there") for a moment.
+    const there = wrap.querySelector('.ob-there');
+    const pointer = wrap.querySelector('.ob-point');
+    let timer = null;
+    wrap.addEventListener('click', () => {
+        there.innerHTML = `${point === 'top-right' ? 'Up there' : 'Down there'} ${way}`;
+        there.classList.add('on');
+        pointer.classList.remove('pulse');
+        void pointer.offsetWidth;                         // restart the jump if it was mid-way
+        pointer.classList.add('pulse');
+        clearTimeout(timer);
+        timer = setTimeout(() => { there.classList.remove('on'); pointer.classList.remove('pulse'); }, 1800);
+    });
     return wrap;
 }
 
@@ -1292,7 +1362,12 @@ function placePointer() {
 window.addEventListener('resize', placePointer);
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(placePointer);
 
-// WHY screen button. On Android it is Chrome's real install prompt when Chrome offers one.
+// WHY screen button. Its label says honestly what comes next: on iPhone the number of
+// taps on the next screen; on Android, Chrome's own install prompt.
+const WHY_BUTTON = SITUATION === 'ios-safari' ? `GET IT \u00b7 ${IOS_HOW[IOS_VARIANT].more ? 3 : 2} TAPS`
+    : SITUATION === 'android' ? 'GET THE APP'
+    : 'ADD TO HOME SCREEN';
+// On Android it is Chrome's real install prompt when Chrome offers one.
 function whyNext() {
     saveOnboard({ why: true });
     if (SITUATION === 'android' && installPrompt) { androidInstall(); return; }
@@ -1321,8 +1396,9 @@ function renderOnboard() {
         case 'why':
             // First screen everywhere the app is not installed yet: what it is, in one look.
             setCard({ step, title: 'SKISTATUS', sub: "See who's on the hill, and when.", visual: buildWhy(),
-                primary: 'ADD TO HOME SCREEN', action: whyNext,
+                primary: WHY_BUTTON, action: whyNext,
                 exit: SITUATION === 'desktop' ? 'Use it here anyway' : 'Just look at the board' });
+            updateWhy();
             break;
         case 'ios-install': {
             // HOW: step 1 huge in the top half (the share sheet covers the bottom half), a

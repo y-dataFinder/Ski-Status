@@ -778,12 +778,26 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     const why = (pg) => pg.evaluate(() => {
         const w = document.querySelector('.ob-why');
         if (!w) return null;
-        const rows = [...w.querySelectorAll('.ob-sample-row')];
+        const board = w.querySelector('.ob-sample'), rows = [...w.querySelectorAll('.ob-sample-row')], tile = w.querySelector('.flap-char');
         return { rows: rows.map((r) => `${r.querySelector('.status-indicator').className.replace('status-indicator ', '')} ${r.querySelector('.ob-sample-name').textContent} ${r.querySelector('.flap').getAttribute('aria-label')}`).join('|'),
-            names: rows.map((r) => r.querySelector('.ob-sample-name').textContent), tag: w.querySelector('.ob-sample-tag').textContent, dashed: getComputedStyle(w.querySelector('.ob-sample')).borderTopStyle,
-            pitch: w.querySelector('.ob-pitch').textContent, flip: rows.every((r) => r.querySelector('.flap').classList.contains('flip')),
-            flipAnim: getComputedStyle(w.querySelector('.flap-char')).animationName, flipCount: getComputedStyle(w.querySelector('.flap-char')).animationIterationCount };
+            names: rows.map((r) => r.querySelector('.ob-sample-name').textContent), tag: w.querySelector('.ob-sample-tag') ? w.querySelector('.ob-sample-tag').textContent : null,
+            dashed: getComputedStyle(board).borderTopStyle, real: board.classList.contains('real'), waiting: board.classList.contains('waiting'),
+            count: w.querySelector('.ob-sample-count') ? w.querySelector('.ob-sample-count').textContent : null, height: board.getBoundingClientRect().height,
+            html: board.querySelectorAll('b, i:not(.x), script, img').length,
+            pitch: w.querySelector('.ob-pitch').textContent, flip: rows.length > 0 && rows.every((r) => r.querySelector('.flap').classList.contains('flip')),
+            flipAnim: tile ? getComputedStyle(tile).animationName : null, flipCount: tile ? getComputedStyle(tile).animationIterationCount : null };
     });
+    // What the WHY board should show for the statuses in the database right now (same rules as the app).
+    const expectWhy = async () => {
+        const st = (await dbGet('statuses')) || {}, nm = (await dbGet('names')) || {};
+        const time = (x) => (x.status === 'later' && /^\d\d:\d\d$/.test(x.laterTime || '') ? x.laterTime : '');
+        const order = { skiing: 0, later: 1, working: 2 };
+        const rows = Object.entries(st).filter(([uid, x]) => x && x.date === today && nm[x.name.toLowerCase().replace(/\./g, ',')] === uid).map(([, x]) => x)
+            .sort((a, b) => order[a.status] - order[b.status] || (time(a) || '99').localeCompare(time(b) || '99') || a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
+        const hill = rows.filter((x) => x.status !== 'working').length;
+        return { rows: rows.slice(0, 3).map((x) => `${x.status}${x.backcountry ? ' backcountry' : ''} ${x.name} ${x.status === 'later' ? (time(x) ? `@ ${time(x)}` : 'LATER') : x.status.toUpperCase()}`).join('|'),
+            total: rows.length, count: hill > 0 ? `${hill} on the hill today` : 'Nobody on the hill yet today', statuses: rows.map((x) => x.status) };
+    };
     const UA_ANDROID = 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
     const SMALL = { viewport: { width: 375, height: 667 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true };   // small iPhone
     const PHONE2X = { ...PHONE, deviceScaleFactor: 2 };
@@ -846,10 +860,10 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
             && d.later === '2Add to Home Screen' && d.step1Size >= 28 && d.step1Size > d.biggestText && d.laterSize <= 20 && d.oneLine, JSON.stringify(d));
         check('nothing on the card competes: no I DID IT button, no Back, the title is a small grey label, old notes gone', k.primary === null && !k.back && !d.topBar && d.titleSize <= 18
             && !/No three dots|Open as Web App|I DID IT/i.test(d.page) && d.old === 0 && !d.smallArrow, d.page);
-        check('the step graphics do not look or act tappable: no boxes, no buttons, taps pass through', d.tappable === 0 && d.boxes === 0 && d.pe === 'none' && d.cursor === 'default', JSON.stringify([d.tappable, d.boxes, d.pe, d.cursor]));
+        check('the step graphics do not look tappable: no boxes, no buttons, plain cursor', d.tappable === 0 && d.boxes === 0 && d.cursor === 'default', JSON.stringify([d.tappable, d.boxes, d.pe, d.cursor]));
         await pg.mouse.click(187, d.point.textMidY);
         await pg.mouse.click(120, d.lowest - 10);
-        check('tapping the instruction or the steps does nothing', (await card(pg)).step === 'ios-install' && JSON.stringify((await card(pg)).saved) === JSON.stringify(k.saved));
+        check('tapping the instruction or the steps navigates nowhere', (await card(pg)).step === 'ios-install' && JSON.stringify((await card(pg)).saved) === JSON.stringify(k.saved));
         check('a big bold arrow points straight down to the bottom centre, where Share sits in older Safari; slow bounce', d.point.cls === 'ob-point bottom' && d.point.anim === 'ob-point' && d.point.dur === '2.4s'
             && d.point.stroke >= 8 && d.point.head.w >= 50 && d.point.len >= 100 && d.point.headMid < 6 && d.point.headFromBottom < 30 && !d.point.overLinks && !d.point.overSteps, JSON.stringify(d.point));
         check('the steps sit in the top half of the screen (the share sheet covers the bottom half)', d.lowest <= d.half, `${d.lowest} vs ${d.half}`);
@@ -917,28 +931,32 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
 
     // ---- 10a-2. WHY screen first, then the right HOW card for each iPhone browser
     const SIZES = [['390', PHONE2X], ['375', SMALL]];
-    {   // WHY on iPhone (first visit, nothing stored)
+    // Nobody has posted today: the WHY board falls back to the made-up example.
+    const keptStatuses = await dbGet('statuses');
+    await ownerPut('statuses', null);
+    {   // WHY on iPhone (first visit, nothing stored), empty day
         const { c, pg, errs } = await newPage({ ...PHONE2X, userAgent: UA_IOS26 }, null, false);
         await pg.waitForSelector('#onboard:not([hidden])');
         await pg.evaluate(() => document.fonts.ready);
+        await pg.waitForSelector('.ob-sample-row');
         let k = await card(pg);
         let w = await why(pg);
         check('first visit on iPhone opens the WHY screen: SKISTATUS, "See who\'s on the hill, and when."', k.open && k.covers && k.step === 'why' && k.title === 'SKISTATUS' && k.sub === "See who's on the hill, and when.", JSON.stringify(k));
-        check('WHY: a 3-row sample board (green ALEX SKIING, yellow SAM @ 10:30, red JO WORKING)', w.rows === 'skiing ALEX SKIING|later SAM @ 10:30|working JO WORKING', w.rows);
+        check('WHY on a day nobody has posted: the 3-row EXAMPLE board (green ALEX SKIING, yellow SAM @ 10:30, red JO WORKING), no count line', !w.real && w.count === null && w.rows === 'skiing ALEX SKIING|later SAM @ 10:30|working JO WORKING', w.rows);
         const takenNames = Object.keys((await dbGet('names')) || {});
         check('WHY: clearly sample data (EXAMPLE tag, dashed frame, names nobody on the board has)', w.tag === 'EXAMPLE' && w.dashed === 'dashed'
             && w.names.every((n) => !takenNames.includes(n.toLowerCase())), takenNames.join());
         check('WHY: the tiles flip once on load, then stay still', w.flip && w.flipAnim !== 'none' && w.flipCount === '1', JSON.stringify(w));
         await pg.waitForTimeout(1500);
         check('WHY: nothing is moving after the flip; no arrow on this screen', await pg.evaluate(() => document.getAnimations().filter((a) => a.playState === 'running').length) === 0 && k.arrow === null);
-        check('WHY: a small "Tap your dot to tell your crew." under the board (the old "without texting" line is gone) and ONE big button "ADD TO HOME SCREEN", plus the quiet exit', w.pitch === 'Tap your dot to tell your crew.'
-            && await pg.$eval('.ob-pitch', (p) => parseFloat(getComputedStyle(p).fontSize) <= 18 && p.getBoundingClientRect().height < 30) && !/without texting|skiing today/i.test(await pg.innerText('#onboard')) && k.primary === 'ADD TO HOME SCREEN' && k.primaryHeight >= 60
+        check('WHY: a small "Tap your dot to tell your crew." under the board (the old "without texting" line is gone) and ONE big button, plus the quiet exit', w.pitch === 'Tap your dot to tell your crew.'
+            && await pg.$eval('.ob-pitch', (p) => parseFloat(getComputedStyle(p).fontSize) <= 18 && p.getBoundingClientRect().height < 30) && !/without texting|skiing today/i.test(await pg.innerText('#onboard')) && k.primary === 'GET IT \u00b7 3 TAPS' && k.primaryHeight >= 60
             && k.exit === 'Just look at the board' && !k.back && !k.googleOffered && !k.counter);
         check('WHY fits 390x844; tap targets >= 44px', k.fits && (await obTargets(pg)).length === 0);
-        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '41_why_ios_390.png') });
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '42_why_empty_fallback.png') });
         await pg.click('#ob-primary');
         k = await card(pg);
-        check('ADD TO HOME SCREEN -> the HOW card', k.step === 'ios-install' && k.saved.why === true && (await how(pg)) !== null);
+        check('the button -> the HOW card', k.step === 'ios-install' && k.saved.why === true && (await how(pg)) !== null);
         await pg.reload();
         await pg.waitForSelector('#onboard:not([hidden])');
         check('resumable: after a reload it reopens on HOW, not WHY again', (await card(pg)).step === 'ios-install');
@@ -951,12 +969,69 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         await pg.evaluate(() => document.fonts.ready);
         await pg.waitForTimeout(1200);
         check('WHY fits a small iPhone (375x667) without scrolling', (await card(pg)).step === 'why' && (await card(pg)).fits && (await obTargets(pg)).length === 0);
-        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '41_why_ios_375.png') });
         await c.close();
         const r = await newPage({ ...SMALL, userAgent: UA_IOS26, reducedMotion: 'reduce' }, null, false);
-        await r.pg.waitForSelector('#onboard:not([hidden])');
+        await r.pg.waitForSelector('.ob-sample-row');
         check('WHY under reduced motion: no flip', (await why(r.pg)).flipAnim === 'none');
         await r.c.close();
+    }
+    await ownerPut('statuses', keptStatuses);
+    {   // WHY with today's REAL board
+        const want = await expectWhy();
+        const { c, pg, errs } = await newPage({ ...PHONE2X, userAgent: UA_IOS26 }, null, false);
+        await pg.waitForSelector('#onboard:not([hidden])');
+        await pg.evaluate(() => document.fonts.ready);
+        await pg.waitForSelector('.ob-sample.real .ob-sample-row');
+        await pg.waitForTimeout(1000);
+        const w = await why(pg), k = await card(pg);
+        check('WHY with people on the board today: shows the REAL board, up to 3 rows, same people as the database', want.total > 3 && w.real && w.rows === want.rows && w.names.length === 3, `${w.rows} / ${want.rows}`);
+        check('WHY real board order: skiing first, then later (by time), then working', want.statuses.join() === [...want.statuses].sort((a, b) => ({ skiing: 0, later: 1, working: 2 }[a] - { skiing: 0, later: 1, working: 2 }[b])).join()
+            && /^skiing/.test(w.rows), w.rows);
+        check('WHY real board: a count line "N on the hill today" (skiing + later)', w.count === want.count && /^\d+ on the hill today$/.test(w.count), `${w.count} / ${want.count}`);
+        check('WHY real board: no dashed frame and no EXAMPLE tag', w.tag === null && w.dashed === 'solid' && !/EXAMPLE|ALEX|SAM\b/.test(await pg.innerText('#onboard')));
+        check('WHY real board: no sign-in was needed, fits 390x844, tiles flipped once', !(await pg.evaluate(() => Object.keys(localStorage).some((x) => x.startsWith('firebase:authUser')))) && k.fits && w.flip && w.flipCount === '1');
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '42_why_real_board.png') });
+
+        // names are people's own text: shown as text, never as HTML
+        const evil = '<b>Bo<i>';
+        await ownerPut(`names/${encodeURIComponent(evil.toLowerCase())}`, 'xssuid');
+        await ownerPut('statuses/xssuid', { name: evil, status: 'skiing', backcountry: false, date: today, updatedAt: Date.now() });
+        await pg.waitForFunction((n) => [...document.querySelectorAll('.ob-sample-name')].some((e) => e.textContent === n), evil, { timeout: 5000 }).catch(() => {});
+        const x = await why(pg);
+        check('a name containing <b> shows as plain text on the WHY board (no HTML made from it)', x.names.includes(evil) && x.html === 0 && (await pg.$$('.ob-sample b, .ob-sample-name *')).length === 0, x.names.join(' | '));
+        check('the WHY board follows the live board (the new person appeared without a reload)', x.names.includes(evil) && x.real);
+        await ownerPut('statuses/xssuid', null);
+        await ownerPut(`names/${encodeURIComponent(evil.toLowerCase())}`, null);
+        check('WHY real board: no console errors', errs.length === 0, errs.join(' | '));
+
+        // the stored copy of today's board is used at once, with the database out of reach
+        await pg.waitForTimeout(500);
+        await c.route(/127\.0\.0\.1:9000/, (r) => r.abort());
+        await c.routeWebSocket(/127\.0\.0\.1:9000/, (ws) => ws.close());
+        await pg.reload();
+        await pg.waitForSelector('#onboard:not([hidden])');
+        const fast = await pg.waitForSelector('.ob-sample.real .ob-sample-row', { timeout: 700 }).then(() => true, () => false);
+        check('with a stored copy of today\'s board the real preview shows at once, database unreachable', fast && (await why(pg)).rows === want.rows, (await why(pg)).rows);
+        await pg.waitForTimeout(2000);
+        check('...and it stays the real board (the 1.5s fallback does not replace it)', (await why(pg)).real);
+        await c.close();
+    }
+    {   // slow or failed read, nothing stored: never wait on the network
+        const c = await browser.newContext({ ...PHONE2X, userAgent: UA_IOS26 });
+        await c.route(/127\.0\.0\.1:9000/, (r) => r.abort());
+        await c.routeWebSocket(/127\.0\.0\.1:9000/, (ws) => ws.close());
+        const pg = await c.newPage();
+        await pg.goto(APP);
+        await pg.waitForSelector('#onboard:not([hidden])');
+        const t0 = Date.now();
+        const early = await why(pg), k = await card(pg);
+        check('database unreachable: the WHY screen is up at once with its button; the board space is held, empty', k.step === 'why' && k.primary === 'GET IT \u00b7 3 TAPS' && early.waiting && early.rows === '' && early.height > 120, JSON.stringify(early));
+        await pg.waitForSelector('.ob-sample-tag', { timeout: 4000 }).catch(() => {});
+        const took = Date.now() - t0;
+        const late = await why(pg);
+        check('...and after about 1.5s it falls back to the EXAMPLE board', late.tag === 'EXAMPLE' && late.rows === 'skiing ALEX SKIING|later SAM @ 10:30|working JO WORKING' && !late.real && took > 900 && took < 2600, `${took}ms`);
+        check('...without the layout jumping (the held space is the board\'s size)', Math.abs(late.height - early.height) <= 4, `${early.height} -> ${late.height}`);
+        await c.close();
     }
     for (const [size, dims] of SIZES) {   // Safari 26 (current): Share is behind the three dots, bottom right
         const { c, pg, errs } = await newPage({ ...dims, userAgent: UA_IOS26 });
@@ -977,10 +1052,29 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
             && d.point.stroke >= 8 && d.point.startsAtText && Math.abs(d.point.line.t - d.point.textMidY) < 12 && d.point.headFromRight < 50 && d.point.headFromBottom < 30 && d.point.len > d.half, JSON.stringify(d.point));
         check(`Safari 26 at ${size}px: the arrow crosses neither the steps nor the quiet links`, !d.point.overLinks && !d.point.overSteps);
         check(`Safari 26 at ${size}px: no I DID IT, no Back, no "No three dots" or "Open as Web App" notes; nothing tappable in the steps`, k.primary === null && !k.back && !d.topBar
-            && !/No three dots|Open as Web App|I DID IT/i.test(d.page) && d.tappable === 0 && d.pe === 'none' && d.old === 0 && d.moving === 0, d.page);
+            && !/No three dots|Open as Web App|I DID IT/i.test(d.page) && d.tappable === 0 && d.old === 0 && d.moving === 0, d.page);
         check(`Safari 26 at ${size}px: two small quiet links low down ("Added it?..." and "Just look at the board"); fits; tap targets >= 44px`, d.added.text.startsWith('Added it?') && d.added.size <= 16 && d.added.top > d.half
             && k.exit === 'Just look at the board' && k.fits && (await obTargets(pg)).length === 0, (await obTargets(pg)).join());
         if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, `41_how_ios26_${size}.png`) });
+        // tap-redirect: a tap on the drawn dots goes nowhere and points at the real button
+        const nudge = () => pg.evaluate(() => { const p = document.querySelector('.ob-point'), t = document.querySelector('.ob-there');
+            return { pulse: p.classList.contains('pulse'), anim: getComputedStyle(p).animationName, color: getComputedStyle(p).color, hint: getComputedStyle(t).visibility === 'visible' ? t.textContent.trim() : null,
+                hintArrow: !!t.querySelector('.ob-way:not(.up)'), thenTop: document.querySelector('.ob-then').getBoundingClientRect().top, step1Top: document.querySelector('.ob-step1').getBoundingClientRect().top }; });
+        const before = await nudge();
+        await pg.click('.ob-safari-dots');
+        await pg.waitForTimeout(150);
+        const hit = await nudge(), after = await card(pg);
+        check(`Safari 26 at ${size}px: tapping the drawn dots navigates nowhere`, after.step === 'ios-install' && JSON.stringify(after.saved) === JSON.stringify(k.saved) && after.open);
+        check(`Safari 26 at ${size}px: ...it re-fires the big arrow with a stronger pulse (green, bigger jumps)`, !before.pulse && before.anim === 'ob-point' && hit.pulse && hit.anim === 'ob-point-pulse' && hit.color === 'rgb(0, 255, 0)', JSON.stringify(hit));
+        check(`Safari 26 at ${size}px: ...and "Down there" with a down arrow shows by the step, without shifting anything`, before.hint === null && hit.hint === 'Down there' && hit.hintArrow
+            && hit.thenTop === before.thenTop && hit.step1Top === before.step1Top, JSON.stringify([before, hit]));
+        if (SHOTS && size === '390') await pg.screenshot({ path: path.join(SHOTS, '42_how_tap_redirect.png') });
+        await pg.waitForTimeout(2100);
+        const calm = await nudge();
+        check(`Safari 26 at ${size}px: after a moment the hint goes and the arrow is calm again`, !calm.pulse && calm.anim === 'ob-point' && calm.hint === null && calm.color === 'rgb(255, 255, 255)', JSON.stringify(calm));
+        await pg.click('.ob-steps li');
+        await pg.waitForTimeout(150);
+        check(`Safari 26 at ${size}px: tapping a later step line ("2 Share") does the same and navigates nowhere`, (await nudge()).pulse && (await nudge()).hint === 'Down there' && (await card(pg)).step === 'ios-install');
         check(`Safari 26 at ${size}px: no console errors`, errs.length === 0, errs.join(' | '));
         await c.close();
     }
@@ -1013,6 +1107,10 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         check(`Chrome on iPhone at ${size}px: the thick arrow rises from the text to the top-RIGHT corner`, d.point.cls === 'ob-point top-right' && d.point.headFromTop < 30 && d.point.headFromRight < 70
             && d.point.line.b <= d.point.textTop && d.point.stroke >= 8 && !d.point.overLinks && !d.point.overSteps, JSON.stringify(d.point));
         if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, `41_how_chrome_${size}.png`) });
+        await pg.click('.ob-step1-text');
+        await pg.waitForTimeout(150);
+        check(`Chrome on iPhone at ${size}px: a tap on the instruction says "Up there", pulses the arrow, navigates nowhere`, await pg.$eval('.ob-there', (t) => getComputedStyle(t).visibility === 'visible' && t.textContent.trim() === 'Up there' && !!t.querySelector('.ob-way.up'))
+            && await pg.$eval('.ob-point', (p) => p.classList.contains('pulse')) && (await card(pg)).step === 'ios-install');
         check(`Chrome on iPhone at ${size}px: no console errors`, errs.length === 0, errs.join(' | '));
         await c.close();
     }
@@ -1021,15 +1119,20 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         await pg.waitForSelector('#onboard:not([hidden])');
         const d = await how(pg);
         check('Safari 26 + reduced motion: same card, the big arrow in place but static', d.step1 === '1 Tap the three dots below' && d.point.cls === 'ob-point bottom-right' && d.point.anim === 'none' && d.moving === 0);
+        await pg.click('.ob-safari-dots');
+        await pg.waitForTimeout(150);
+        check('Safari 26 + reduced motion: a tap highlights the arrow (green) and shows "Down there" with no movement', await pg.$eval('.ob-point', (p) => p.classList.contains('pulse') && getComputedStyle(p).animationName === 'none' && getComputedStyle(p).color === 'rgb(0, 255, 0)')
+            && await pg.$eval('.ob-there', (t) => getComputedStyle(t).visibility === 'visible' && t.textContent.trim() === 'Down there') && (await card(pg)).step === 'ios-install');
         await c.close();
     }
     for (const [size, dims] of SIZES) {   // WHY on Android: the button is Chrome's real install prompt
         const { c, pg, errs } = await newPage({ ...dims, userAgent: UA_ANDROID }, null, false);
         await pg.waitForSelector('#onboard:not([hidden])');
         await pg.evaluate(() => document.fonts.ready);
+        await pg.waitForSelector('.ob-sample-row');
         await pg.waitForTimeout(1200);
         const k = await card(pg), w = await why(pg);
-        check(`Android first visit at ${size}px: the same WHY screen, button ADD TO HOME SCREEN, fits`, k.step === 'why' && k.title === 'SKISTATUS' && w.rows.startsWith('skiing ALEX SKIING') && k.primary === 'ADD TO HOME SCREEN'
+        check(`Android first visit at ${size}px: the same WHY screen (today's real board), button GET THE APP, fits`, k.step === 'why' && k.title === 'SKISTATUS' && w.real && w.names.length === 3 && k.primary === 'GET THE APP'
             && !k.primaryDisabled && k.exit === 'Just look at the board' && k.fits && k.arrow === null);
         if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, `36_why_android_${size}.png`) });
         if (size === '390') {
@@ -1048,6 +1151,12 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         const { c, pg } = await newPage({ viewport: { width: 1280, height: 800 } }, null, false);
         await pg.waitForSelector('#onboard:not([hidden])');
         let k = await card(pg);
+        for (const [what, ua, label] of [['older Safari (iOS 17)', UA_IOS17, 'GET IT \u00b7 2 TAPS'], ['Chrome on iPhone', UA_CHROME_IOS, 'GET IT \u00b7 2 TAPS']]) {
+            const v = await newPage({ ...PHONE2X, userAgent: ua }, null, false);
+            await v.pg.waitForSelector('#onboard:not([hidden])');
+            check(`WHY button on ${what}: "${label}" (Share, then Add)`, (await card(v.pg)).step === 'why' && (await card(v.pg)).primary === label && (await card(v.pg)).fits);
+            await v.c.close();
+        }
         check('desktop first visit: WHY screen with "Use it here anyway"', k.step === 'why' && k.primary === 'ADD TO HOME SCREEN' && k.exit === 'Use it here anyway' && k.fits);
         await pg.click('#ob-primary');
         check('desktop: the button leads to the QR card', (await card(pg)).step === 'desktop');

@@ -621,6 +621,26 @@ body.ob-open {
     border: 1px dashed #666666;         /* dashed + EXAMPLE tag: clearly not the real board */
 }
 
+/* today's real board: a plain frame, no EXAMPLE tag */
+.ob-sample.real {
+    border: 1px solid #555555;
+    padding-top: 8px;
+}
+
+/* undecided (at most 1.5s): an empty box of the same size, so nothing jumps */
+.ob-sample.waiting {
+    min-height: 146px;
+    border-color: transparent;
+}
+
+.ob-sample-count {
+    padding: 8px 0 6px;
+    border-top: 1px solid #333333;
+    font-size: 17px;
+    letter-spacing: 1px;
+    color: #bbbbbb;
+}
+
 .ob-sample-tag {
     position: absolute;
     top: -9px;
@@ -647,6 +667,10 @@ body.ob-open {
 
 .ob-sample-name {
     flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     text-align: left;
 }
 
@@ -666,8 +690,24 @@ body.ob-open {
     align-items: flex-start;            /* left-aligned: the right-hand side is the arrow's */
     gap: 6px;
     text-align: left;
-    pointer-events: none;
-    cursor: default;
+    cursor: default;                    /* taps here only point at the real button (see buildHow) */
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+/* "Down there" / "Up there": shown for a moment after a tap on the instructions. It
+   keeps its line the whole time, so nothing shifts when it appears. */
+.ob-there {
+    min-height: 26px;
+    font-size: 22px;
+    letter-spacing: 1px;
+    color: #00ff00;
+    visibility: hidden;
+}
+
+.ob-there.on {
+    visibility: visible;
 }
 
 .ob-step1 {
@@ -704,7 +744,7 @@ body.ob-open {
 
 /* "then": the later steps are plainly for later, dim and small, not a menu */
 .ob-then {
-    margin-top: 14px;
+    margin-top: 4px;
     font-size: 15px;
     letter-spacing: 2px;
     color: #ffffff;
@@ -769,6 +809,17 @@ body.ob-open {
     position: absolute;
     color: #ffffff;
     animation: ob-point 2.4s ease-in-out infinite;      /* slow and calm */
+}
+
+/* after a tap on the instructions: green, and a few bigger, quicker jumps */
+.ob-point.pulse {
+    color: #00ff00;
+    animation: ob-point-pulse 0.45s ease-in-out 4;
+}
+
+@keyframes ob-point-pulse {
+    0%, 100% { transform: translateY(-12px); }
+    50% { transform: translateY(12px); }
 }
 
 .ob-point-line {
@@ -1344,6 +1395,7 @@ body.ob-open {
     .modal-content,
     .ob-arrow svg,
     .ob-point,
+    .ob-point.pulse,
     .wheel.roll .wheel-item > *,
     .dot-btn.flip .status-indicator {
         animation: none;
