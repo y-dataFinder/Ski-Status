@@ -1,157 +1,143 @@
-# Ski Status Board
+# SKISTATUS
 
-A minimalistic, digital ski message board with a retro split-flap aesthetic. Pure black background with white retro font, designed for GitHub Pages.
+A minimalist split-flap "who's skiing today" board for a friend group in Jackson, WY.
+Black background, VT323 type, one row per person.
 
-## Features
+Live: https://y-datafinder.github.io/Ski-Status/ (GitHub Pages, served from `main`)
 
-- **Two-column layout** for maximum name display
-- **Status indicators** with colored dots:
-  - 🟢 Green: Free skiing
-  - 🔴 Red: Working
-  - 🟡 Yellow: Maybe later
-  - 🟠 Orange ring: Backcountry gear equipped
-- **Persistent user names** via local storage
-- **Status protection** - Each user gets a unique token to prevent others from modifying their status
-- **Daily reset** at 4:10 PM automatically clears all statuses
-- **Real-time sync** across all users via Firebase
+## Objective
 
-## Setup Instructions
+Answer one question at a glance, on a phone: who is skiing today, who is working, and who
+is heading up later (and when).
 
-### 1. Create a Firebase Project
+## How it works
 
-1. Go to [Firebase Console](https://console.firebase.google.com/)
-2. Click "Add project" and follow the steps
-3. Once created, click on "Web" (</>) to add a web app
-4. Register your app and copy the Firebase configuration
+- **Static files only.** `index.html`, `styles.css`, `app.js`. No build step, no npm
+  framework. The Firebase modular SDK (v12) is imported as ES modules straight from
+  Google's CDN (`https://www.gstatic.com/firebasejs/...`).
+- **Sign-in (Firebase Auth).** Google popup, or an email magic link. Anyone with the link
+  to the site can read the board; posting needs a sign-in. Sessions persist on the device.
+- **Board name.** Asked for on first sign-in: 1-20 characters, letters / numbers / space /
+  `. - '`. Unique regardless of case. Can be changed later (footer, "Change name").
+- **Statuses.** Skiing, Working, or Skiing Later with an optional 24-hour target time
+  (06:00-18:45 in 15-minute steps), plus a Backcountry Gear flag. Your own row is pinned
+  at the top; one tap opens the picker.
+- **No daily wipe.** Every status is stamped with the date in Jackson
+  (`America/Denver`). The board shows only statuses stamped with today's date, so
+  yesterday's entries simply stop appearing. Nothing has to run on a schedule.
+- **Installable (PWA).** `manifest.webmanifest` + `sw.js`. Android Chrome gets an
+  "Install" link in the footer; iPhone Safari gets a one-time "Share -> Add to Home
+  Screen" hint.
 
-### 2. Enable Firebase Realtime Database
+## Data model (Firebase Realtime Database, project `split-flapski`)
 
-1. In your Firebase project, go to "Build" → "Realtime Database"
-2. Click "Create Database"
-3. Choose a location and start in **test mode** (we'll secure it next)
-4. Click "Enable"
+| Path | Value | Who can read | Who can write |
+|---|---|---|---|
+| `/statuses/{uid}` | `{ name, status, laterTime?, backcountry, date, updatedAt }` | anyone | that user only |
+| `/names/{nameKey}` | `uid` of the owner | anyone | create: as yourself, if free. delete: owner |
+| `/profiles/{uid}` | `{ name, nameKey }` | that user only | that user only |
 
-### 3. Set Database Rules
+- `status` is `"skiing"`, `"working"` or `"later"`. `laterTime` is `"HH:MM"` (24h) and
+  only allowed when status is `later`. `date` is `"YYYY-MM-DD"` in America/Denver.
+  `updatedAt` is the server timestamp.
+- `nameKey` is the name lowercased with `.` replaced by `,` (Realtime Database keys
+  cannot contain `.`). Reserving `/names/{nameKey}` is what makes names unique. The
+  reservation and the profile are written in one multi-path update, so they succeed or
+  fail together.
+- The rules are in `database.rules.json`. Everything not listed above is denied,
+  including the old `/users` and `/metadata` nodes from the previous version.
 
-To protect against unauthorized modifications, set these rules in the "Rules" tab:
+## Files
 
-```json
-{
-  "rules": {
-    "users": {
-      "$userName": {
-        ".read": true,
-        ".write": "!data.exists() || data.child('token').val() === newData.child('token').val()"
-      }
-    }
-  }
-}
+```
+index.html             page + the three sheets (sign in, board name, status)
+styles.css             all styling
+app.js                 all behaviour (ES module)
+manifest.webmanifest   PWA manifest
+sw.js                  service worker (app shell only; never caches Firebase traffic)
+icons/                 generated app icons
+tools/make_icons.py    regenerates icons/ (python3 tools/make_icons.py, needs Pillow)
+database.rules.json    Realtime Database security rules (pasted into the console)
+firebase.json          local emulator config only; nothing is deployed with it
+qc/1_rules_test.mjs    rules checks against the local emulator
+qc/2_ui_test.js        browser checks (Playwright) against the local emulator
+SETUP.md               one-time Firebase console steps
+DECISIONS.md           decision log
 ```
 
-This allows:
-- Anyone to read all statuses
-- New users to create their status
-- Only users with the correct token to modify their own status
+## Setup
 
-### 4. Configure the App
+One-time Firebase console steps are in [SETUP.md](SETUP.md). The site does not work
+until they are done.
 
-Open `app.js` and replace the Firebase configuration at the top:
+## Run locally
 
-```javascript
-const firebaseConfig = {
-    apiKey: "YOUR_API_KEY",
-    authDomain: "YOUR_AUTH_DOMAIN",
-    databaseURL: "YOUR_DATABASE_URL",
-    projectId: "YOUR_PROJECT_ID",
-    storageBucket: "YOUR_STORAGE_BUCKET",
-    messagingSenderId: "YOUR_MESSAGING_SENDER_ID",
-    appId: "YOUR_APP_ID"
-};
+```bash
+python3 -m http.server 8000 --bind 127.0.0.1
+# open http://localhost:8000/
 ```
 
-### 5. Deploy to GitHub Pages
+That talks to the **live** Firebase project. To work against local emulators instead
+(needs Java; `brew install openjdk`):
 
-1. Create a new GitHub repository
-2. Push these files to the repository:
-   ```bash
-   git init
-   git add .
-   git commit -m "Initial commit"
-   git branch -M main
-   git remote add origin https://github.com/YOUR_USERNAME/YOUR_REPO.git
-   git push -u origin main
-   ```
-3. Go to repository Settings → Pages
-4. Select "Deploy from a branch"
-5. Choose "main" branch and "/ (root)" folder
-6. Click Save
-
-Your site will be live at `https://YOUR_USERNAME.github.io/YOUR_REPO/`
-
-## Usage
-
-1. **First time**: Enter your name when prompted - it will be saved locally
-2. **Update status**: Click "Update Status" button
-3. **Select status**: Choose your current availability
-4. **Backcountry gear**: Check the box if you have backcountry equipment
-5. **Save**: Your status will sync with all users in real-time
-
-## How It Works
-
-### Local Storage
-- Your name and unique token are saved in browser local storage
-- You won't be prompted for your name again on the same device
-
-### Status Protection
-- Each user gets a unique token when they first set their status
-- Only the user with the matching token can modify that status
-- Prevents others from easily changing your status
-
-### Daily Reset
-- At 4:10 PM every day, all statuses are cleared
-- The app checks every minute if a reset is needed
-- Uses local storage to track the last reset date
-
-## Customization
-
-### Change Reset Time
-In `app.js`, modify the `checkDailyReset()` function:
-```javascript
-const isPast410PM = currentHour > 16 || (currentHour === 16 && currentMinute >= 10);
-```
-Change `16` (hour) and `10` (minute) to your desired time (24-hour format).
-
-### Change Colors
-In `styles.css`, modify the status indicator colors:
-```css
-.status-indicator.free { background-color: #00ff00; }
-.status-indicator.working { background-color: #ff0000; }
-.status-indicator.maybe { background-color: #ffff00; }
+```bash
+export PATH="/opt/homebrew/opt/openjdk/bin:$PATH"
+npx firebase-tools emulators:start --only auth,database --project demo-skistatus
+# open http://localhost:8000/?emulator=1
 ```
 
-### Change Fonts
-The board uses VT323 and Share Tech Mono fonts. You can change these in `styles.css`:
-```css
-@import url('https://fonts.googleapis.com/css2?family=YOUR_FONT&display=swap');
+`?emulator=1` is ignored on any host other than localhost, so it cannot affect the live
+site.
+
+## QC
+
+Both scripts run only against the emulators and reset the emulator data when they start.
+
+```bash
+node qc/1_rules_test.mjs                 # 55 rules checks, no dependencies
+node qc/2_ui_test.js [screenshot-dir]    # 91 browser checks, needs the playwright package
 ```
 
-## Troubleshooting
+What they cover:
 
-### Firebase not connecting
-- Check that your Firebase config is correct
-- Ensure Realtime Database is enabled in Firebase Console
-- Check browser console for error messages
+- **Rules:** public read of `/statuses` and `/names`; profiles private; own-status write
+  allowed; writing or deleting someone else's status denied; bad `laterTime`, unknown
+  status, bad date, extra fields, missing fields, client-chosen `updatedAt` all denied;
+  name uniqueness (case-insensitive), no posting under someone else's name; old `/users`
+  and `/metadata` locked.
+- **Browser:** signed-out load with no console errors; 390x844 phone layout with no
+  horizontal overflow; tap targets >= 44px; inputs >= 16px; manifest, icons and service
+  worker; email-link sign-in (same device, other device, wrong email, used link); Google
+  popup sign-in (emulator's stand-in Google page); board name validation and uniqueness;
+  24-hour picker defaults, steps, wrap and clamps; statuses dated yesterday hidden; date
+  rollover at midnight in Jackson; a viewer in Tokyo still sees Jackson's "today".
 
-### Status not updating
-- Verify Firebase database rules are set correctly
-- Check that you have internet connection
-- Look for errors in browser console
+Not covered by automation: a real iPhone or Android device, real Google sign-in, and
+real email delivery. See SETUP.md for the manual check after cutover.
 
-### Daily reset not working
-- The reset checks every minute when the page is open
-- If no one has the page open at 4:10 PM, reset happens when someone next visits after 4:10 PM
-- Check browser local storage for 'lastResetDate' key
+## Assumptions
+
+1. **"Today" is Jackson's date.** Uses `Intl.DateTimeFormat` with `America/Denver`, not
+   the viewer's clock, so a friend travelling sees the same board as everyone else.
+2. **The board is public to read.** Anyone with the link can see names and statuses.
+   Only names and statuses are public; email addresses never leave Firebase Auth.
+3. **Anyone can join.** There is no invite list. The rules stop people editing each
+   other's rows, not strangers adding their own.
+4. **Names are ASCII.** Letters A-Z, digits, space, `. - '`. Keeps the uniqueness key
+   simple and predictable.
+5. **"Skiing Later" never flips to "Skiing" on its own.** The time is a plan, not a fact.
+6. **Old data is abandoned, not migrated.** Everyone picks a name again after signing in.
+   The old `/users` node stays in the database, unreadable, until it is deleted by hand.
+7. **The date on a status is set by the poster's browser** (as Jackson's date). The rules
+   check its format, not that it is really today.
+
+## Customising
+
+- **Colours:** `.status-indicator.skiing / .working / .later` in `styles.css`.
+- **Picker range:** `HOUR_MIN`, `HOUR_MAX`, `MINUTE_STEP` at the top of `app.js`.
+- **Timezone:** `BOARD_TZ` in `app.js`.
+- **After changing shell files:** bump `CACHE` in `sw.js` if you rename or add files.
 
 ## License
 
-MIT License - Feel free to use and modify as needed!
+MIT
