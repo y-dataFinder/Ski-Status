@@ -60,14 +60,18 @@ is heading up later (and when).
   comes from Firebase's server clock (device clock + `.info/serverTimeOffset`), so a
   phone with the wrong date or time still posts into, and shows, the right day.
 - **Installable (PWA).** `manifest.webmanifest` + `sw.js`.
-- **Guided install and setup.** On a first visit a full-screen flow opens, one step per
-  card, and picks the path from where the page is running:
-  - iPhone/iPad Safari: Tap Share -> Add to Home Screen -> Add, then open the app.
+- **Guided install and setup.** On a first visit a full-screen card opens, chosen from
+  where the page is running. There are no step counters.
+  - iPhone/iPad Safari: one card with a looping drawing of Share -> Add to Home
+    Screen -> Add, a caption for each, and "I did it".
   - iPhone in another browser or an in-app browser: "Open this in Safari" + Copy link.
-  - Android Chrome: an Install button (Chrome's own prompt), or menu steps if Chrome
-    never offers the prompt.
+  - Android Chrome: one card with an Install button (Chrome's own prompt), or menu
+    steps if Chrome never offers the prompt.
   - Desktop: a QR code to the site, or "Use it here anyway".
-  - Installed app: sign in with Google -> board name -> first status -> done.
+  - Installed app: "Installed. Now sign in." -> Google -> a name card pre-filled with
+    the Google first name (if someone has it, it says so and the field is left to
+    edit) -> the board, with your dot pulsing. Already signed in with a name: straight
+    to the board, no cards.
 
   In a phone browser sign-in is not offered at all, only install ("Just look at the
   board" is the way out), because an iPhone home-screen app keeps its own storage and
@@ -152,7 +156,7 @@ Both scripts run only against the emulators and reset the emulator data when the
 
 ```bash
 node qc/1_rules_test.mjs                 # 82 rules checks, no dependencies
-node qc/2_ui_test.js [screenshot-dir]    # 217 browser checks, needs the playwright package
+node qc/2_ui_test.js [screenshot-dir]    # 214 browser checks, needs the playwright package
                                          # and its full Chromium (npx playwright install chromium)
 ```
 

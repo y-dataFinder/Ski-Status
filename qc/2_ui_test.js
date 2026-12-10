@@ -87,7 +87,7 @@ async function dotTo(page, want) {
 }
 
 // Google sign-in through the auth emulator's stand-in account page.
-async function googleSignIn(page, button = '#google-btn', existingEmail = null) {
+async function googleSignIn(page, button = '#google-btn', existingEmail = null, displayName = null) {
     const [popup] = await Promise.all([page.waitForEvent('popup', { timeout: 10000 }), page.click(button)]);
     await popup.waitForLoadState();
     const relayReady = async () => {
@@ -110,6 +110,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null) 
     await popup.click('text=Add new account', { timeout: 10000 });
     await popup.click('#autogen-button', { timeout: 10000 });
     await popup.waitForFunction(() => document.querySelector('#email-input').value.includes('@'));
+    if (displayName) await popup.fill('#display-name-input', displayName);
     // The popup hands its result to a relay iframe in the opener, which only works once
     // that iframe has finished loading. A person takes far longer than that to pick an
     // account; a script has to wait for it explicitly.
@@ -660,7 +661,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null) 
         return {
             open: vis(o), step: o.dataset.step || '', title: document.getElementById('ob-title').textContent,
             sub: document.getElementById('ob-sub').textContent, note: document.getElementById('ob-note').textContent,
-            progress: document.getElementById('ob-progress').getAttribute('aria-label') || document.getElementById('ob-progress').textContent,
+            counter: /\b\d+\s+OF\s+\d+\b|step \d/i.test(o.innerText) || !!document.getElementById('ob-progress'),
             primary: vis(document.getElementById('ob-primary')) ? document.getElementById('ob-primary').textContent : null,
             primaryDisabled: document.getElementById('ob-primary').disabled,
             exit: vis(document.getElementById('ob-exit')) ? document.getElementById('ob-exit').textContent : null,
@@ -695,41 +696,48 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null) 
         window.matchMedia = (q) => (/display-mode:\s*standalone/.test(q) ? { matches: true, media: q, addEventListener() {}, removeEventListener() {} } : real(q));
     };
 
-    // ---- 10a. iPhone Safari, not installed (small iPhone 375x667)
+    // ---- 10a. iPhone Safari, not installed (small iPhone 375x667): ONE install card
     {
         const { c, pg, errs } = await newPage({ ...SMALL, userAgent: UA_IPHONE });
         await pg.waitForSelector('#onboard:not([hidden])');
         let k = await card(pg);
-        check('iPhone Safari first visit: install flow takes over the whole screen before the board', k.open && k.covers && k.step === 'ios-share');
-        check('step 1 is one command: TAP SHARE, with the Share icon drawn', k.title === 'TAP SHARE' && await pg.$eval('#ob-visual', (v) => v.querySelectorAll('svg').length === 1));
-        check('progress indicator: Step 1 of 6 (flap text + segments)', k.progress === 'Step 1 of 6' && await pg.$eval('#ob-progress', (p) => p.querySelector('.flap').getAttribute('aria-label') === '1 OF 6' && p.querySelectorAll('.ob-seg').length === 6 && p.querySelectorAll('.ob-seg.on').length === 1), k.progress);
-        check('animated arrow points to the bottom toolbar on iPhone', k.arrow === 'ob-arrow bottom' && k.arrowAnim === 'ob-bounce' && /bottom/.test(k.sub), `${k.arrow} ${k.arrowAnim}`);
-        check('"Already installed? Open SKISTATUS from your home screen." on the first card', k.note.includes('Already installed? Open SKISTATUS from your home screen.'));
-        check('cannot tell if Share was tapped, so the button is "I DID IT"', k.primary === 'I DID IT' && !k.primaryDisabled);
-        check('sign-in is not offered in the browser tab', !k.googleOffered);
+        check('iPhone Safari first visit: install flow takes over the whole screen before the board', k.open && k.covers && k.step === 'ios-install');
+        check('no "N OF M" step counter anywhere on the card', !k.counter);
+        const loop = await pg.evaluate(() => {
+            const f = [...document.querySelectorAll('.ob-frame')], cs = f.map((x) => getComputedStyle(x));
+            return { frames: f.length, anim: cs.map((x) => x.animationName).join(), delays: cs.map((x) => x.animationDelay).join(), dur: cs[0].animationDuration, iter: cs[0].animationIterationCount,
+                share: !!f[0].querySelector('svg'), menu: f[1].textContent.includes('Add to Home Screen'), add: /Add$/.test(f[2].textContent.trim()),
+                captions: [...document.querySelectorAll('.ob-steps li')].map((l) => l.textContent).join('|'), capAnim: getComputedStyle(document.querySelector('.ob-steps li')).animationName };
+        });
+        check('one card with a looping drawing: Share -> Add to Home Screen -> Add', k.title === 'ADD TO HOME SCREEN' && loop.frames === 3 && loop.anim === 'ob-frame,ob-frame,ob-frame'
+            && loop.delays === '0s,2.5s,5s' && loop.dur === '7.5s' && loop.iter === 'infinite' && loop.share && loop.menu && loop.add, JSON.stringify(loop));
+        check('one-line captions for the three taps, lit in step with the drawing', loop.captions === 'Tap Share|Tap Add to Home Screen|Tap Add' && loop.capAnim === 'ob-caption'
+            && await pg.$$eval('.ob-steps li', (l) => l.every((x) => x.getBoundingClientRect().height < 30)));
+        await pg.waitForTimeout(1200);
+        const showing = () => pg.$$eval('.ob-frame', (f) => f.map((x) => Number(getComputedStyle(x).opacity) > 0.9));
+        const first = await showing();
+        await pg.waitForTimeout(2500);
+        const next = await showing();
+        check('the drawing really cycles: one frame at a time', first.join() === 'true,false,false' && next.join() === 'false,true,false', `${first} / ${next}`);
+        check('arrow points to the bottom toolbar on iPhone', k.arrow === 'ob-arrow bottom' && k.arrowAnim === 'ob-bounce' && /bottom/.test(k.sub), `${k.arrow} ${k.arrowAnim}`);
+        check('"Already installed? Open SKISTATUS from your home screen." on the card', k.note.includes('Already installed? Open SKISTATUS from your home screen.'));
+        check('one "I DID IT" button; sign-in is not offered in the browser tab', k.primary === 'I DID IT' && !k.primaryDisabled && !k.googleOffered);
         check('only exit is a quiet "Just look at the board"', k.exit === 'Just look at the board' && !k.back
             && await pg.$eval('#ob-exit', (e) => getComputedStyle(e).color === 'rgb(136, 136, 136)' && parseFloat(getComputedStyle(e).fontSize) <= 16));
         check('primary button is large and at the bottom (thumb reach)', k.primaryHeight >= 60 && k.primaryBottom < 110, `${k.primaryHeight} ${k.primaryBottom}`);
-        check('fits a small iPhone (375x667) without scrolling: step 1', k.fits);
+        check('fits a small iPhone (375x667) without scrolling', k.fits);
         check('tap targets >= 44px in the flow', (await obTargets(pg)).length === 0, (await obTargets(pg)).join());
-        await pg.evaluate(() => document.fonts.ready);
         await pg.click('#ob-primary');
         k = await card(pg);
-        check('step 2: TAP ADD TO HOME SCREEN with a drawn menu row', k.step === 'ios-add' && k.title === 'TAP ADD TO HOME SCREEN' && k.progress === 'Step 2 of 6'
-            && await pg.$eval('.ob-menu-row.on', (r) => r.textContent === 'Add to Home Screen' && !!r.querySelector('svg')) && k.primary === 'I DID IT' && k.back && !k.arrow);
-        check('fits 375x667: step 2', k.fits);
+        check('"I did it" -> NOW OPEN SKISTATUS (on your home screen); no Continue, sign-in happens in the app', k.step === 'ios-open' && k.title === 'NOW OPEN SKISTATUS' && k.primary === null
+            && !k.googleOffered && /sign in inside the app/.test(k.note) && k.back && !k.counter && k.fits);
         await pg.reload();
         await pg.waitForSelector('#onboard:not([hidden])');
         k = await card(pg);
-        check('resumable: after leaving and coming back it reopens on step 2, not step 1', k.step === 'ios-add' && k.saved.step === 1);
-        await pg.click('#ob-primary');
-        k = await card(pg);
-        check('step 3: TAP ADD, then open SKISTATUS from your home screen', k.step === 'ios-open' && k.title === 'TAP ADD' && k.sub === 'Then open SKISTATUS from your home screen.' && k.progress === 'Step 3 of 6');
-        check('step 3 has no Continue: the app opening is what finishes install', k.primary === null && !k.googleOffered && /sign in inside the app/.test(k.note));
-        check('fits 375x667: step 3', k.fits);
-        check('tap targets >= 44px (step 3, with Back)', (await obTargets(pg)).length === 0, (await obTargets(pg)).join());
+        check('resumable: after leaving and coming back it reopens where it was', k.step === 'ios-open' && k.saved.step === 1);
+        check('tap targets >= 44px (with Back)', (await obTargets(pg)).length === 0, (await obTargets(pg)).join());
         await pg.click('#ob-back');
-        check('Back returns to step 2', (await card(pg)).step === 'ios-add');
+        check('Back returns to the install card', (await card(pg)).step === 'ios-install');
         await pg.click('#ob-primary');
         await pg.click('#ob-exit');
         await pg.waitForSelector('.column .user-card');
@@ -749,33 +757,31 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null) 
         check('no console errors on the iPhone install path', errs.length === 0, errs.join(' | '));
         await c.close();
     }
-    // ---- same path at 390x844, screenshots
+    // ---- same card at 390x844, screenshot
     {
         const { c, pg } = await newPage({ ...PHONE2X, userAgent: UA_IPHONE });
         await pg.waitForSelector('#onboard:not([hidden])');
         await pg.evaluate(() => document.fonts.ready);
-        check('fits 390x844: step 1', (await card(pg)).fits);
-        await shot(pg, '10_onboard_ios_step1.png');
-        await pg.click('#ob-primary');
-        check('fits 390x844: step 2', (await card(pg)).fits);
-        await shot(pg, '11_onboard_ios_step2.png');
-        await pg.click('#ob-primary');
-        check('fits 390x844: step 3', (await card(pg)).fits);
-        await shot(pg, '11b_onboard_ios_step3.png');
+        check('fits 390x844', (await card(pg)).fits);
+        await pg.waitForTimeout(3200);          // second frame (Add to Home Screen) showing
+        await shot(pg, '19_ios_install_card.png');
         await c.close();
     }
     {
         const { c, pg } = await newPage({ ...SMALL, userAgent: UA_IPHONE, reducedMotion: 'reduce' });
         await pg.waitForSelector('#onboard:not([hidden])');
         const k = await card(pg);
-        check('prefers-reduced-motion: arrow is shown but not animated', k.arrow === 'ob-arrow bottom' && k.arrowAnim === 'none', k.arrowAnim);
+        const still = await pg.evaluate(() => ({ frames: [...document.querySelectorAll('.ob-frame')].map((x) => getComputedStyle(x).animationName + getComputedStyle(x).opacity).join(),
+            caps: [...document.querySelectorAll('.ob-steps li')].map((x) => getComputedStyle(x).color).join('|') }));
+        check('prefers-reduced-motion: arrow shown but not animated; drawing does not loop, all three captions readable', k.arrow === 'ob-arrow bottom' && k.arrowAnim === 'none'
+            && still.frames === 'none1,none0,none0' && still.caps === 'rgb(255, 255, 255)|rgb(255, 255, 255)|rgb(255, 255, 255)' && k.fits, JSON.stringify(still));
         await c.close();
     }
     {
         const { c, pg } = await newPage({ viewport: { width: 820, height: 1180 }, deviceScaleFactor: 1, hasTouch: true, userAgent: UA_IPAD });
         await pg.waitForSelector('#onboard:not([hidden])');
         const k = await card(pg);
-        check('iPad: arrow points to the top toolbar', k.step === 'ios-share' && k.arrow === 'ob-arrow top' && /top/.test(k.sub)
+        check('iPad: arrow points to the top toolbar', k.step === 'ios-install' && k.arrow === 'ob-arrow top' && /top/.test(k.sub)
             && await pg.$eval('#ob-arrow', (a) => a.getBoundingClientRect().top < 60 && a.getBoundingClientRect().right > innerWidth - 80));
         await c.close();
     }
@@ -813,7 +819,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null) 
         await pg.waitForSelector('#onboard:not([hidden])');
         await pg.evaluate(() => document.fonts.ready);
         let k = await card(pg);
-        check('Android first visit: INSTALL SKISTATUS takes over; button waits for Chrome ("CHECKING...", disabled)', k.open && k.covers && k.step === 'android-install' && k.title === 'INSTALL SKISTATUS' && k.primary === 'CHECKING...' && k.primaryDisabled && k.progress === 'Step 1 of 4');
+        check('Android first visit: one INSTALL SKISTATUS card, no step counter; button waits for Chrome ("CHECKING...", disabled)', k.open && k.covers && k.step === 'android-install' && k.title === 'INSTALL SKISTATUS' && k.primary === 'CHECKING...' && k.primaryDisabled && !k.counter);
         check('Android: "Already installed?" line, no sign-in in the browser', k.note.includes('Already installed? Open SKISTATUS from your home screen.') && !k.googleOffered);
         await fireInstallPrompt(pg, 'accepted');
         k = await card(pg);
@@ -882,7 +888,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null) 
         await c.close();
     }
 
-    // ---- 10e. Installed app (standalone): sign in -> name -> first status -> done
+    // ---- 10e. Installed app (standalone): sign in -> name (pre-filled) -> board
     {
         // Detected through display-mode here, because with navigator.standalone the Firebase
         // SDK switches to its iOS home-screen sign-in path, which the auth emulator's
@@ -891,54 +897,71 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null) 
         await pg.waitForSelector('#onboard:not([hidden])');
         await pg.evaluate(() => document.fonts.ready);
         let k = await card(pg);
-        check('installed app picks up where Safari left off: "INSTALLED." "Now sign in." (Step 4 of 6)', k.step === 'signin' && k.title === 'INSTALLED.' && k.sub === 'Now sign in.' && k.progress === 'Step 4 of 6' && k.primary === 'CONTINUE WITH GOOGLE');
+        check('installed app picks up where the browser left off: "INSTALLED." "Now sign in.", no step counter', k.step === 'signin' && k.title === 'INSTALLED.' && k.sub === 'Now sign in.' && !k.counter && k.primary === 'CONTINUE WITH GOOGLE');
         check('installed app: no install steps, no "How to install" link, quiet exit only', !(await pg.isVisible('#how-install-btn')) && k.exit === 'Just look at the board' && !k.back && k.fits);
-        await shot(pg, '14b_onboard_app_signin.png');
-        await googleSignIn(pg, '#ob-primary');
+        await shot(pg, '20_app_signin.png');
+        await googleSignIn(pg, '#ob-primary', null, 'Newbie von Test');
         await pg.waitForFunction(() => document.getElementById('onboard').dataset.step === 'name');
         k = await card(pg);
-        check('after Google sign-in: PICK YOUR BOARD NAME (Step 5 of 6), inside the flow, no separate sheet', k.title === 'PICK YOUR BOARD NAME' && k.progress === 'Step 5 of 6' && k.primary === 'CONTINUE'
-            && !(await pg.$eval('#name-modal', (m) => m.classList.contains('active'))) && (await pg.inputValue('#ob-name-input')).length > 0);
+        check('after Google sign-in: name card inside the flow (no separate sheet), no counter', k.title === 'YOUR BOARD NAME' && !k.counter && k.primary === 'CONTINUE'
+            && !(await pg.$eval('#name-modal', (m) => m.classList.contains('active'))) && k.fits);
+        check('pre-filled with the Google first name ("Newbie von Test" -> Newbie), no "taken" note', (await pg.inputValue('#ob-name-input')) === 'Newbie' && k.message === '', await pg.inputValue('#ob-name-input'));
         check('name input >= 16px text and >= 44px tall', await pg.$eval('#ob-name-input', (i) => parseFloat(getComputedStyle(i).fontSize) >= 16 && i.getBoundingClientRect().height >= 44));
+        await shot(pg, '21_app_name_prefilled.png');
         await pg.fill('#ob-name-input', '...');
         await pg.click('#ob-primary');
-        check('name step is gated: a bad name does not advance', (await card(pg)).step === 'name' && /letters, numbers/.test((await card(pg)).message));
-        await pg.fill('#ob-name-input', 'marko');
+        check('a bad name does not advance', (await card(pg)).step === 'name' && /letters, numbers/.test((await card(pg)).message));
+        await pg.fill('#ob-name-input', 'alice');
         await pg.click('#ob-primary');
         await pg.waitForFunction(() => /taken/.test(document.getElementById('ob-message').textContent));
-        check('name step: taken name does not advance', (await card(pg)).step === 'name');
+        check('a taken name does not advance', (await card(pg)).step === 'name');
         await pg.reload();
         await pg.waitForSelector('#onboard:not([hidden])');
         await pg.waitForFunction(() => document.getElementById('onboard').dataset.step === 'name');
-        check('resumable in the app: reopening returns to the name step, still signed in', true);
-        await pg.fill('#ob-name-input', 'Newbie');
-        await pg.keyboard.press('Enter');
-        await pg.waitForFunction(() => document.getElementById('onboard').dataset.step === 'status');
+        check('resumable in the app: reopening returns to the name card, still signed in, pre-filled again', (await pg.inputValue('#ob-name-input')) === 'Newbie');
+        await pg.click('#ob-primary');                      // one tap to confirm the suggestion
+        await pg.waitForSelector('#onboard', { state: 'hidden' });
+        await pg.waitForSelector('#me-card .user-name');
         k = await card(pg);
-        check('then SET YOUR FIRST STATUS (Step 6 of 6) with the three statuses', k.title === 'SET YOUR FIRST STATUS' && k.progress === 'Step 6 of 6' && k.primary === null
-            && (await pg.$$eval('#ob-visual .status-btn', (b) => b.map((x) => x.textContent.trim()).join())) === 'Skiing,Working,Skiing Later' && k.fits && (await obTargets(pg)).length === 0);
-        await shot(pg, '14c_onboard_app_status.png');
-        await pg.click('#ob-visual .status-btn[data-ob-status=later]');
-        await pg.waitForFunction(() => document.getElementById('onboard').dataset.step === 'done');
-        k = await card(pg);
-        check('first status is one tap inside the flow (no sheet)', await pg.$$eval('.modal', (m) => m.every((x) => !x.classList.contains('active'))));
-        check('ends on "YOU\'RE ON THE BOARD" with your own row shown', k.title === "YOU'RE ON THE BOARD" && k.primary === 'SEE THE BOARD' && k.exit === null
-            && (await pg.textContent('#ob-visual .user-name')) === 'Newbie' && await pg.$eval('#ob-visual .status-indicator', (d) => d.classList.contains('later')));
-        await shot(pg, '14d_onboard_app_done.png');
-        await pg.click('#ob-primary');
-        k = await card(pg);
-        check('SEE THE BOARD lands on the board with your row pinned and the time suggestion waiting', !k.open && k.saved.done === true && (await pg.textContent('#me-card .user-name')) === 'Newbie' && await pg.$eval('#time-inline', (t) => t.getClientRects().length > 0 && t.classList.contains('ghost')));
+        check('one tap confirms the name and lands on the board: no "first status" card, no "done" card', !k.open && k.saved.done === true && (await pg.textContent('#me-card .user-name')) === 'Newbie'
+            && (await boardNames(pg)).includes('Marko') && await pg.$$eval('.modal', (m) => m.every((x) => !x.classList.contains('active'))));
+        check('on the board the tappable dot is pulsing (empty outline, TAP THE DOT)', await pg.$eval('#status-dot', (b) => b.classList.contains('pulse') && b.querySelector('.status-indicator').classList.contains('none'))
+            && (await pg.textContent('#me-card .me-hint')) === 'TAP THE DOT');
         await pg.reload();
         await pg.waitForSelector('#me-card .user-name');
         check('finished flow is remembered: not shown again', !(await card(pg)).open);
-        // someone already set up (signed in, named) with no record of the flow: don't walk them through it
+        // already signed in with a name, no record of the flow (e.g. set up before it existed): straight to the board
         await pg.evaluate(() => localStorage.removeItem('skistatus.onboard'));
+        let cardSeen = false;
+        await pg.exposeFunction('__cardSeen', () => { cardSeen = true; });
+        await pg.addInitScript(() => addEventListener('DOMContentLoaded', () => {
+            const o = document.getElementById('onboard');       // absent in the sign-in helper frame
+            if (o) new MutationObserver(() => { if (!o.hidden) window.__cardSeen(); }).observe(o, { attributes: true });
+        }));
         await pg.reload();
         await pg.waitForSelector('#me-card .user-name');
-        await pg.waitForTimeout(500);
+        await pg.waitForTimeout(800);
         k = await card(pg);
-        check('already set-up person opening the app: no flow, marked done', !k.open && k.saved.done === true);
+        check('already signed in with a name: straight to the board, no cards at all (not even a flash)', !k.open && !cardSeen && k.saved.done === true);
         check('installed app flow: no console errors', errs.length === 0, errs.join(' | '));
+        await c.close();
+    }
+    {
+        // Google first name already on the board (Marko): pre-filled, flagged as taken, left for the person to edit
+        const { c, pg } = await newPage({ ...PHONE2X, userAgent: UA_ANDROID }, viaDisplayMode);
+        await pg.waitForSelector('#onboard:not([hidden])');
+        await googleSignIn(pg, '#ob-primary', null, "Marko O'Neil");
+        await pg.waitForFunction(() => document.getElementById('onboard').dataset.step === 'name');
+        let k = await card(pg);
+        check('first name already taken: field pre-filled with it, "taken" note shown, still editable', (await pg.inputValue('#ob-name-input')) === 'Marko' && /taken/.test(k.message)
+            && await pg.isEditable('#ob-name-input') && k.fits, k.message);
+        await pg.click('#ob-primary');
+        await pg.waitForTimeout(600);
+        check('confirming the taken name does not get past the card', (await card(pg)).step === 'name' && (await card(pg)).open);
+        await pg.fill('#ob-name-input', 'Marko O');
+        await pg.click('#ob-primary');
+        await pg.waitForSelector('#onboard', { state: 'hidden' });
+        check('an edited, free name goes straight to the board', (await pg.textContent('#me-card .user-name')) === 'Marko O');
         await c.close();
     }
     {
@@ -948,7 +971,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null) 
         const { c, pg } = await newPage({ ...PHONE2X, userAgent: UA_IPHONE }, viaNavigatorStandalone);
         await pg.waitForSelector('#onboard:not([hidden])');
         const k = await card(pg);
-        check('iPhone home-screen app (navigator.standalone): "INSTALLED." "Now sign in." (Step 4 of 6)', k.step === 'signin' && k.title === 'INSTALLED.' && k.progress === 'Step 4 of 6');
+        check('iPhone home-screen app (navigator.standalone): "INSTALLED." "Now sign in."', k.step === 'signin' && k.title === 'INSTALLED.' && k.sub === 'Now sign in.');
         const [opened] = await Promise.all([c.waitForEvent('page', { timeout: 10000 }).catch(() => null), pg.click('#ob-primary')]);
         check('iPhone home-screen app: CONTINUE WITH GOOGLE opens the sign-in window', !!opened && /auth\/handler/.test(opened.url()), opened && opened.url());
         await c.close();
@@ -957,7 +980,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null) 
         const { c, pg } = await newPage({ ...PHONE2X, userAgent: UA_ANDROID }, viaDisplayMode);
         await pg.waitForSelector('#onboard:not([hidden])');
         let k = await card(pg);
-        check('installed on Android (display-mode: standalone): "INSTALLED." "Now sign in." (Step 2 of 4)', k.step === 'signin' && k.title === 'INSTALLED.' && k.progress === 'Step 2 of 4');
+        check('installed on Android (display-mode: standalone): "INSTALLED." "Now sign in.", no counter', k.step === 'signin' && k.title === 'INSTALLED.' && !k.counter);
         await pg.click('#ob-exit');
         await pg.click('#me-card');
         check('in the installed app, after "Just look at the board", SIGN IN TO POST opens the normal sign-in sheet', await pg.$eval('#auth-modal', (m) => m.classList.contains('active')) && !(await card(pg)).open);
@@ -977,9 +1000,10 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null) 
         watchConsole(pg, errs);
         let nameSheetSeen = false;
         await pg.exposeFunction('__nameSheet', () => { nameSheetSeen = true; });
-        await pg.addInitScript(() => addEventListener('DOMContentLoaded', () => new MutationObserver(() => {
-            if (document.getElementById('name-modal').classList.contains('active')) window.__nameSheet();
-        }).observe(document.getElementById('name-modal'), { attributes: true })));
+        await pg.addInitScript(() => addEventListener('DOMContentLoaded', () => {
+            const m = document.getElementById('name-modal');    // absent in the sign-in helper frame
+            if (m) new MutationObserver(() => { if (m.classList.contains('active')) window.__nameSheet(); }).observe(m, { attributes: true });
+        }));
         await pg.goto(APP);
         await pg.waitForSelector('#me-card');
         await pg.click('#me-card');

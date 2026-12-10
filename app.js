@@ -85,6 +85,7 @@ const SITUATION = IS_STANDALONE ? 'app'
     : IS_ANDROID ? (IN_APP_BROWSER ? 'android-other' : 'android')
     : 'desktop';
 const ON_PHONE_BROWSER = SITUATION !== 'app' && SITUATION !== 'desktop';
+const ON_PHONE_APP = SITUATION === 'app' && (IS_IOS || IS_ANDROID);
 
 // ---------------------------------------------------------------------------
 // State
@@ -1057,7 +1058,7 @@ if ('serviceWorker' in navigator) {
 
 const obEl = $('onboard');
 const ob = {
-    progress: $('ob-progress'), title: $('ob-title'), sub: $('ob-sub'), visual: $('ob-visual'),
+    title: $('ob-title'), sub: $('ob-sub'), visual: $('ob-visual'),
     note: $('ob-note'), message: $('ob-message'), primary: $('ob-primary'), exit: $('ob-exit'),
     back: $('ob-back'), arrow: $('ob-arrow'),
 };
@@ -1085,7 +1086,7 @@ function myStatusToday() {
 // in-app path is worked out from what is actually true (signed in? named? posted?).
 function onboardStep() {
     switch (SITUATION) {
-        case 'ios-safari': return ['ios-share', 'ios-add', 'ios-open'][clamp(onboard.step || 0, 0, 2)];
+        case 'ios-safari': return (onboard.step || 0) >= 1 ? 'ios-open' : 'ios-install';
         case 'ios-other':
         case 'android-other': return 'open-browser';
         case 'android': return (onboard.step || 0) >= 1 ? 'android-open' : 'android-install';
@@ -1093,38 +1094,16 @@ function onboardStep() {
         default:
             if (!authReady) return null;
             if (!user) return 'signin';
-            if (profileError || !profileLoaded || !statusesLoaded) return null;
-            if (!profile) return 'name';
-            return myStatusToday() ? 'done' : 'status';
+            if (profileError || !profileLoaded) return null;
+            if (profile) return 'finished';                // signed in and named: nothing left to do
+            return namesLoaded ? 'name' : null;            // wait for the list of taken names
     }
-}
-
-// Install is steps 1-3 on iPhone and step 1 on Android; the app continues the count.
-const APP_STEP_OFFSET = IS_IOS ? 3 : IS_ANDROID ? 1 : 0;
-
-function setProgress(n, total, label) {
-    ob.progress.replaceChildren();
-    if (!n) {
-        ob.progress.removeAttribute('aria-label');
-        if (label) ob.progress.append(flap(label, false));
-        return;
-    }
-    ob.progress.setAttribute('aria-label', `Step ${n} of ${total}`);
-    const bar = document.createElement('div');
-    bar.className = 'ob-segments';
-    for (let i = 1; i <= total; i++) {
-        const seg = document.createElement('span');
-        seg.className = i <= n ? 'ob-seg on' : 'ob-seg';
-        bar.append(seg);
-    }
-    ob.progress.append(flap(`${n} OF ${total}`, false), bar);
 }
 
 // Fill the card. Everything not passed is cleared, so no step leaks into the next.
-function setCard({ step, n, total, label, title, sub = '', visual = '', notes = [], primary = null, disabled = false,
+function setCard({ step, title, sub = '', visual = '', notes = [], primary = null, disabled = false,
     action = null, arrow = '', back = null, exit = 'Just look at the board' }) {
     obEl.dataset.step = step;
-    setProgress(n, total, label);
     ob.title.textContent = title;
     ob.sub.textContent = sub;
     ob.sub.hidden = !sub;
@@ -1149,41 +1128,44 @@ function renderOnboard() {
     if (!obOpen) return;
     const step = onboardStep();
     if (!step) return;                       // still loading: leave the current card alone
+    if (step === 'finished') {
+        // Signed in with a name: straight to the board (its dot pulses to show where to tap).
+        saveOnboard({ done: true });
+        closeOnboard();
+        return;
+    }
     // Only rebuild when the card really changes (a rebuild would wipe a half-typed name).
     const variant = step === 'android-install' ? (installPrompt ? 'prompt' : androidWaited ? 'manual' : 'wait')
-        : step === 'open-browser' ? String(obCopied)
-        : step === 'done' ? signatureOf(myStatusToday()) + profile.name : '';
+        : step === 'open-browser' ? String(obCopied) : '';
     const key = `${step}/${variant}`;
     if (key === obShown) return;
     if (obShown.split('/')[0] !== step) setMessage(ob.message, '');
     obShown = key;
 
-    const appTotal = APP_STEP_OFFSET + 3;
     switch (step) {
-        case 'ios-share':
-            setCard({ step, n: 1, total: 6, title: 'TAP SHARE',
-                sub: IS_IPAD ? "It's at the top of Safari." : "It's in the bar at the bottom of Safari.",
-                visual: `<div class="ob-tile">${ICON_SHARE}</div>`,
-                notes: ['No Share button? Tap the ... button first.', ALREADY_INSTALLED],
+        case 'ios-install':
+            // One card: a looping drawing of the three taps, with a caption for each.
+            setCard({ step, title: 'ADD TO HOME SCREEN',
+                sub: IS_IPAD ? 'Start with Share, at the top of Safari.' : 'Start with Share, in the bar at the bottom of Safari.',
+                visual: `<div class="ob-loop" aria-hidden="true">`
+                    + `<div class="ob-frame f1"><div class="ob-tile">${ICON_SHARE}</div></div>`
+                    + `<div class="ob-frame f2"><div class="ob-menu"><div class="ob-menu-row">Add Bookmark</div>`
+                    + `<div class="ob-menu-row on">Add to Home Screen${ICON_ADD}</div><div class="ob-menu-row">Find on Page</div></div></div>`
+                    + `<div class="ob-frame f3"><div class="ob-menu"><div class="ob-menu-row head"><span>Cancel</span><span class="on">Add</span></div></div></div>`
+                    + `</div><ol class="ob-steps"><li class="s1">Tap Share</li><li class="s2">Tap Add to Home Screen</li><li class="s3">Tap Add</li></ol>`,
+                notes: [ALREADY_INSTALLED],
                 primary: 'I DID IT', action: () => goToStep(1), arrow: IS_IPAD ? 'top' : 'bottom' });
             break;
-        case 'ios-add':
-            setCard({ step, n: 2, total: 6, title: 'TAP ADD TO HOME SCREEN', sub: 'Scroll down the list to find it.',
-                visual: `<div class="ob-menu" aria-hidden="true"><div class="ob-menu-row">Add Bookmark</div>`
-                    + `<div class="ob-menu-row on">Add to Home Screen${ICON_ADD}</div><div class="ob-menu-row">Find on Page</div></div>`,
-                primary: 'I DID IT', action: () => goToStep(2), back: () => goToStep(0) });
-            break;
         case 'ios-open':
-            setCard({ step, n: 3, total: 6, title: 'TAP ADD', sub: 'Then open SKISTATUS from your home screen.',
-                visual: `<div class="ob-menu" aria-hidden="true"><div class="ob-menu-row head"><span>Cancel</span><span class="on">Add</span></div></div>${APP_ICON}`,
-                notes: ['You sign in inside the app, not in this tab.'], back: () => goToStep(1) });
+            setCard({ step, title: 'NOW OPEN SKISTATUS', sub: 'It is on your home screen.',
+                visual: APP_ICON, notes: ['You sign in inside the app, not in this tab.'], back: () => goToStep(0) });
             break;
         case 'open-browser': {
             const browser = SITUATION === 'ios-other' ? 'Safari' : 'Chrome';
             const url = document.createElement('div');
             url.className = 'ob-url';
             url.textContent = SITE_URL;
-            setCard({ step, label: 'FIRST', title: `OPEN THIS IN ${browser.toUpperCase()}`,
+            setCard({ step, title: `OPEN THIS IN ${browser.toUpperCase()}`,
                 sub: `Installing only works from ${browser}.`, visual: url,
                 notes: [`Copy the link, open ${browser}, paste it in the address bar.`, ALREADY_INSTALLED],
                 primary: obCopied ? 'COPIED' : 'COPY LINK', action: copyLink });
@@ -1192,17 +1174,17 @@ function renderOnboard() {
         }
         case 'android-install':
             if (installPrompt) {
-                setCard({ step, n: 1, total: 4, title: 'INSTALL SKISTATUS', sub: 'One tap puts it on your home screen.',
+                setCard({ step, title: 'INSTALL SKISTATUS', sub: 'One tap puts it on your home screen.',
                     visual: `<div class="ob-tile">${ICON_INSTALL}</div>`, notes: [ALREADY_INSTALLED],
                     primary: 'INSTALL', action: androidInstall });
             } else if (!androidWaited) {
-                setCard({ step, n: 1, total: 4, title: 'INSTALL SKISTATUS', sub: 'One tap puts it on your home screen.',
+                setCard({ step, title: 'INSTALL SKISTATUS', sub: 'One tap puts it on your home screen.',
                     visual: `<div class="ob-tile">${ICON_INSTALL}</div>`, notes: [ALREADY_INSTALLED],
                     primary: 'CHECKING...', disabled: true });
             } else {
                 // Chrome never offered its install prompt: usually because the app is already
                 // installed, sometimes because Chrome has not decided yet. Show the manual way.
-                setCard({ step, n: 1, total: 4, title: 'TAP THE MENU, THEN INSTALL APP',
+                setCard({ step, title: 'TAP THE MENU, THEN INSTALL APP',
                     sub: 'Looks like it may already be installed. Open it from your home screen.',
                     visual: `<div class="ob-menu" aria-hidden="true"><div class="ob-menu-row on">Chrome menu, top right${ICON_DOTS}</div>`
                         + `<div class="ob-menu-row on">Install app${ICON_INSTALL}</div><div class="ob-menu-row">or: Add to Home screen</div></div>`,
@@ -1210,7 +1192,7 @@ function renderOnboard() {
             }
             break;
         case 'android-open':
-            setCard({ step, n: 1, total: 4, title: 'INSTALLED.', sub: 'Open SKISTATUS from your home screen.',
+            setCard({ step, title: 'INSTALLED.', sub: 'Open SKISTATUS from your home screen.',
                 visual: APP_ICON, notes: ['You sign in inside the app, not in this tab.'], back: () => goToStep(0) });
             break;
         case 'desktop':
@@ -1219,8 +1201,7 @@ function renderOnboard() {
                 notes: [SITE_URL.replace(/^https?:\/\//, '')], exit: 'Use it here anyway' });
             break;
         case 'signin':
-            setCard({ step, n: APP_STEP_OFFSET + 1, total: appTotal,
-                title: APP_STEP_OFFSET ? 'INSTALLED.' : 'SIGN IN', sub: APP_STEP_OFFSET ? 'Now sign in.' : 'Sign in to post your status.',
+            setCard({ step, title: ON_PHONE_APP ? 'INSTALLED.' : 'SIGN IN', sub: ON_PHONE_APP ? 'Now sign in.' : 'Sign in to post your status.',
                 visual: APP_ICON, primary: 'CONTINUE WITH GOOGLE', action: () => googleSignIn(ob.message) });
             break;
         case 'name': {
@@ -1228,36 +1209,17 @@ function renderOnboard() {
             wrap.className = 'ob-form';
             const input = document.createElement('input');
             Object.assign(input, { type: 'text', id: 'ob-name-input', maxLength: 20, placeholder: 'Your name',
-                autocomplete: 'nickname', spellcheck: false, value: suggestName() });
+                autocomplete: 'nickname', spellcheck: false, value: suggestName() });      // Google first name, tidied to the name rules
             input.setAttribute('aria-label', 'Board name');
             input.setAttribute('autocapitalize', 'words');
             const save = () => saveName(input.value, ob.message, ob.primary);
             input.addEventListener('keydown', (e) => { if (e.key === 'Enter') save(); });
             wrap.append(input);
-            setCard({ step, n: APP_STEP_OFFSET + 2, total: appTotal, title: 'PICK YOUR BOARD NAME', sub: 'This is how your friends see you.',
+            setCard({ step, title: 'YOUR BOARD NAME', sub: 'This is how your friends see you. Change it if you like.',
                 visual: wrap, notes: ["1-20 characters. Letters, numbers, spaces and . - '"], primary: 'CONTINUE', action: save });
-            break;
-        }
-        case 'status': {
-            const grid = document.createElement('div');
-            grid.className = 'status-options-grid ob-form';
-            for (const [status, text] of [['skiing', 'Skiing'], ['working', 'Working'], ['later', 'Skiing Later']]) {
-                const btn = document.createElement('button');
-                btn.type = 'button';
-                btn.className = 'status-btn';
-                btn.dataset.obStatus = status;
-                btn.append(indicator({ status }), text);
-                btn.addEventListener('click', () => setMine(status));
-                grid.append(btn);
-            }
-            setCard({ step, n: APP_STEP_OFFSET + 3, total: appTotal, title: 'SET YOUR FIRST STATUS', sub: 'What are you up to today?', visual: grid });
-            break;
-        }
-        case 'done': {
-            const row = userCard(user.uid, myStatusToday(), new Map());
-            row.classList.add('ob-form');
-            setCard({ step, n: appTotal, total: appTotal, title: "YOU'RE ON THE BOARD", sub: 'Tap your row any time to change it.',
-                visual: row, primary: 'SEE THE BOARD', action: () => { saveOnboard({ done: true }); closeOnboard(); }, exit: '' });
+            // Someone already has that first name: say so now, and leave the field to edit.
+            const holder = input.value && names[nameKeyOf(input.value)];
+            if (holder && holder !== user.uid) setMessage(ob.message, 'That name is taken. Try another.');
             break;
         }
     }
