@@ -34,16 +34,19 @@ const EMULATOR_PROJECT = 'demo-skistatus';
 
 const BOARD_TZ = 'America/Denver';          // "today" is Jackson's date, not the viewer's
 const STATUSES = ['skiing', 'working', 'later'];
-const HOUR_MIN = 6, HOUR_MAX = 18;          // Skiing Later picker range (24h)
-const MINUTE_STEP = 15;
+const HOUR_MIN = 0, HOUR_MAX = 23;          // Later time range (24h): any minute of the day
+const MINUTE_STEP = 1;
+const SUGGEST_STEP = 15;                    // the faded suggestion is the next quarter hour
+// Shown in the settings sheet so it is easy to tell which version a phone is running.
+// Bump it (date + a letter) whenever the app's files change; qc/2_ui_test.js checks it
+// is not older than the last commit.
+const BUILD = '2026-12-10a';
 // Words of letters / digits / . ' - separated by single spaces (same pattern as the rules).
 const NAME_RE = /^[A-Za-z0-9.'-]+( [A-Za-z0-9.'-]+)*$/;
 const BOARD_KEY = 'skistatus.board';           // last-seen board, painted first on the next launch
 const PROFILE_KEY = 'skistatus.profile';       // own board name, so the row shows before the network answers
-const WHEEL_HINT_KEY = 'skistatus.wheelHint';  // how many times the "these scroll" nudge has played
-const WHEEL_HINT_TIMES = 3;
-const DOT_HINT_KEY = 'skistatus.dotHint';      // how many times the "tap me" pulse on your dot has shown
-const DOT_HINT_TIMES = 3;
+const DEMO_KEY = 'skistatus.demoDay';          // Jackson date the "your dot changes" demo last played
+const WORD_MS = 1200;                          // how long the status word shows after a tap
 const SAVE_DELAY_MS = 800;                     // tapping through statuses saves once, after the last tap
 const ONBOARD_KEY = 'skistatus.onboard';       // guided install/setup: where the person got to
 
@@ -202,12 +205,12 @@ function denverToday(date) {
 
 const pad2 = (n) => String(n).padStart(2, '0');
 
-// Next quarter hour in Jackson, clamped to the picker's range.
+// Next quarter hour in Jackson (never past 23:45).
 function defaultLaterTime(date) {
     const p = denverParts(date);
     let total = Number(p.hour) * 60 + Number(p.minute);
-    total = (Math.floor(total / MINUTE_STEP) + 1) * MINUTE_STEP;
-    total = Math.min(Math.max(total, HOUR_MIN * 60), HOUR_MAX * 60 + (60 - MINUTE_STEP));
+    total = (Math.floor(total / SUGGEST_STEP) + 1) * SUGGEST_STEP;
+    total = Math.min(total, 24 * 60 - SUGGEST_STEP);          // after 23:45 it stays 23:45
     return { hour: Math.floor(total / 60), minute: total % 60 };
 }
 
@@ -320,9 +323,10 @@ const bcRing = document.createElement('span');
 bcRing.className = 'bc-ring';
 bcBtn.append(bcRing, 'BC');
 
-const mineHint = document.createElement('span');
-mineHint.className = 'me-hint';
-mineHint.textContent = 'TAP THE DOT';
+const mineHint = flap('TAP TO SET', false);           // shown, faded, until a status is set today
+mineHint.classList.add('me-hint');
+const mineWord = document.createElement('span');       // SKIING / LATER / WORKING, briefly after a tap
+mineWord.className = 'me-word';
 const mineAgo = document.createElement('span');
 mineAgo.className = 'last-updated';
 
@@ -357,12 +361,35 @@ clearBtn.setAttribute('aria-label', 'Remove the time');
 clearBtn.textContent = 'x';
 timeInline.append(laterWord, atSign, hourEl, colon, minuteEl, clearBtn);
 
-mineCard.append(dotBtn, mineName, bcBtn, mineHint, mineAgo, timeInline);
+mineCard.append(dotBtn, mineName, bcBtn, mineHint, mineWord, mineAgo, timeInline);
 
 const STATUS_WORD = { skiing: 'Skiing', working: 'Working', later: 'Later' };
 let dotFlip = false;            // play the flip on the next render (a tap just changed the status)
-let dotPulse = false;           // "tap me" pulse showing
-let dotPulseTried = false;
+let wordStatus = null;          // status whose word is showing right now (just tapped), else null
+let wordTimer = null;
+let demoStatus = null;          // colour the dot is showing during the opening demo, else null
+let demoTimers = [];
+
+// Once a day (and on the first visit) your dot flips green -> yellow -> red and settles
+// back on what it was: it shows that the row is the control. Nothing is saved.
+function stopDemo() {
+    demoTimers.forEach(clearTimeout);
+    demoTimers = [];
+    if (demoStatus !== null) { demoStatus = null; render(); }
+}
+function maybePlayDemo() {
+    const today = denverToday();
+    if (readStored(DEMO_KEY) === today) return;
+    writeStored(DEMO_KEY, today);
+    if (reducedMotion) return;
+    const step = (status, at) => demoTimers.push(setTimeout(() => { demoStatus = status; dotFlip = true; render(); }, at));
+    step('skiing', 250);
+    step('later', 550);
+    step('working', 850);
+    demoTimers.push(setTimeout(() => { demoTimers = []; demoStatus = null; dotFlip = true; render(); }, 1150));
+}
+let demoTried = false;
+
 
 function renderMe(mine) {
     // Until sign-in state is known, assume the person from last time is still signed in.
@@ -395,33 +422,34 @@ function renderMe(mine) {
     if (meSlot.firstChild !== mineCard) meSlot.replaceChildren(mineCard);
     mineName.textContent = mineProfile.name;
 
-    // The dot: an empty outline until a status is set today.
+    // Play the opening demo once the row is really on screen (not behind the setup cards).
+    if (!demoTried && authReady && user && !obOpen) { demoTried = true; maybePlayDemo(); }
+
+    // The dot: an empty ring until a status is set today.
     const status = mine ? mine.status : 'none';
-    dot.className = `status-indicator ${status}${mine && mine.backcountry ? ' backcountry' : ''}`;
+    const shown = demoStatus || status;
+    dot.className = `status-indicator ${shown}${!demoStatus && mine && mine.backcountry ? ' backcountry' : ''}`;
     dotBtn.setAttribute('aria-label', mine ? `Your status: ${STATUS_WORD[status]}. Tap to change` : 'No status yet. Tap to set Skiing');
+    mineCard.classList.toggle('demo', demoStatus !== null);
     if (dotFlip) {
         dotFlip = false;
         dotBtn.classList.remove('flip');
         void dotBtn.offsetWidth;                // restart the animation
         dotBtn.classList.add('flip');
     }
-    // The first few visits, pulse the dot so people find it.
-    if (!dotPulseTried) {
-        dotPulseTried = true;
-        const shown = Number(readStored(DOT_HINT_KEY)) || 0;
-        if (!reducedMotion && shown < DOT_HINT_TIMES) { dotPulse = true; writeStored(DOT_HINT_KEY, shown + 1); }
-    }
-    dotBtn.classList.toggle('pulse', dotPulse);
 
     bcBtn.hidden = !mine;
     bcBtn.className = mine && mine.backcountry ? 'bc-toggle on' : 'bc-toggle';
     bcBtn.setAttribute('aria-pressed', String(Boolean(mine && mine.backcountry)));
 
+    // Right-hand side. Just after a tap it is the status word; otherwise the usual content.
+    const word = mine && wordStatus === mine.status ? wordStatus : null;
+    mineWord.hidden = !word;
     mineHint.hidden = Boolean(mine);
-    const showAgo = Boolean(mine) && mine.status !== 'later';
+    const showAgo = Boolean(mine) && !word && mine.status !== 'later';
     mineAgo.hidden = !showAgo;
     if (showAgo) mineAgo.textContent = formatAgo(mine.updatedAt);
-    updateTimeInline(mine && mine.status === 'later' ? mine : null);
+    updateTimeInline(mine && !word && mine.status === 'later' ? mine : null);
 }
 
 function render() {
@@ -545,6 +573,7 @@ function openSettings() {
     $('settings-main').hidden = false;
     $('sign-out-confirm').hidden = true;
     $('settings-account').textContent = user && user.email ? `Signed in as ${user.email}` : '';
+    $('settings-build').textContent = `Build ${BUILD}`;
     openSheet($('settings-modal'));
 }
 $('settings-btn').addEventListener('click', openSettings);
@@ -638,6 +667,7 @@ let writeTimer = null;
 let pendingTaps = 0;            // dot taps made in the instant before sign-in state loaded
 let placing = false;            // true while the code (not a finger) is positioning the digits
 let timeWriteTimer = null;
+let ghostWasShowing = false;    // was the faded suggestion on screen at the last render?
 
 // Change your own status. The row and board show it at once. The save to Firebase
 // follows after `delay` ms, so tapping the dot through several statuses saves only the
@@ -681,14 +711,27 @@ const NEXT_STATUS = { skiing: 'later', later: 'working', working: 'skiing' };
 function cycleStatus() {
     if (!authReady) { pendingTaps += 1; return; }       // held until sign-in state has loaded
     const mine = myStatusToday();
-    dotPulse = false;
+    stopDemo();
     dotFlip = true;
+    // Show what the tap did: the status word flaps on the right for a moment.
+    const next = mine ? NEXT_STATUS[mine.status] : 'skiing';
+    wordStatus = next;
+    mineWord.replaceChildren(flap(next.toUpperCase(), true));
+    clearTimeout(wordTimer);
+    wordTimer = setTimeout(() => { wordStatus = null; render(); }, WORD_MS);
     timeIsSet = false;
     timeDirty = false;
     clearTimeout(timeWriteTimer);
-    setMine(mine ? NEXT_STATUS[mine.status] : 'skiing', null, false, SAVE_DELAY_MS);
+    setMine(next, null, false, SAVE_DELAY_MS);
 }
-dotBtn.addEventListener('click', cycleStatus);
+// The whole row is the button (the dot is the keyboard / screen-reader handle for it).
+// The time digits, the x and the BC toggle keep their own jobs.
+mineCard.addEventListener('click', (e) => {
+    if (e.target.closest('#time-inline, #bc-toggle')) return;
+    cycleStatus();
+});
+// Any touch stops the opening demo.
+mineCard.addEventListener('pointerdown', stopDemo, { passive: true });
 
 bcBtn.addEventListener('click', () => {
     const mine = myStatusToday();
@@ -696,8 +739,8 @@ bcBtn.addEventListener('click', () => {
 });
 
 // --- Scroll wheels (hour, minute) ---------------------------------------------------
-// Each wheel is a one-row scroll box with CSS scroll-snap; the row parked in it is the
-// value. Row i is centred when scrollTop === i * rowHeight, so the value is read back
+// Each wheel is a short scroll box with CSS scroll-snap; the row parked in the middle is
+// the value, and the values either side peek in faintly so it reads as scrollable. Row i is centred when scrollTop === i * rowHeight, so the value is read back
 // with a division. No library.
 
 const clamp = (n, lo, hi) => Math.min(Math.max(n, lo), hi);
@@ -718,14 +761,15 @@ function buildWheel(el, values) {
         item.append(flap(pad2(v), false));
         return item;
     });
-    el.append(spacer(), ...items, spacer());       // spacers have no height in the one-row wheels
+    el.append(spacer(), ...items, spacer());       // spacers let the first and last value reach the middle
 
     const wheel = { el, values, index: 0 };
     let settleTimer = null;
     let travellingTo = null;     // scrollTop a key press / tap is animating towards, if any
     let silent = false;          // the next settle was caused by place(), not by a person
+    let touching = false;        // a finger is on the wheel right now
     const last = values.length - 1;
-    const rowHeight = () => items[0].offsetHeight || 44;
+    const rowHeight = () => items[0].offsetHeight || 26;
     const nearest = () => clamp(Math.round(el.scrollTop / rowHeight()), 0, last);
 
     // Highlight row i (the others fade) and tell screen readers which one is active.
@@ -771,7 +815,7 @@ function buildWheel(el, values) {
     wheel.preset = (v) => { wheel.index = Math.max(0, values.indexOf(v)); mark(wheel.index); };
     wheel.place = () => wheel.setIndex(wheel.index);
     wheel.value = () => values[wheel.index];
-    wheel.busy = () => settleTimer !== null || travellingTo !== null;      // mid-scroll
+    wheel.busy = () => touching || settleTimer !== null || travellingTo !== null;      // mid-gesture or mid-scroll
 
     // While scrolling, the highlight follows the centre row; the value is committed when
     // the scroll settles. "scrollend" says so directly where supported; the timer covers
@@ -793,6 +837,12 @@ function buildWheel(el, values) {
     const byHand = () => { travellingTo = null; silent = false; timeOn(); };     // a finger or mouse wheel takes over
     el.addEventListener('wheel', byHand, { passive: true });
     el.addEventListener('touchmove', byHand, { passive: true });
+    // Nothing about the row's look or layout changes while a finger is down: on a phone
+    // that can cut the scroll gesture short. The look catches up when the finger lifts.
+    el.addEventListener('touchstart', () => { touching = true; }, { passive: true });
+    const lifted = () => { touching = false; setTimeout(refreshTimeLook, 0); };
+    el.addEventListener('touchend', lifted, { passive: true });
+    el.addEventListener('touchcancel', lifted, { passive: true });
     el.addEventListener('click', (e) => {
         const item = e.target.closest('.wheel-item');
         if (!item) return;
@@ -823,14 +873,25 @@ function syncTime() {
     tpHour = hourWheel.value();
     tpMinute = minuteWheel.value();
     timeInline.dataset.value = `${pad2(tpHour)}:${pad2(tpMinute)}`;
-    timeInline.classList.toggle('ghost', !timeIsSet);
+    refreshTimeLook();
     if (placing || timeInline.hidden) return;
     timeDirty = true;
     clearTimeout(timeWriteTimer);
     timeWriteTimer = setTimeout(writeTime, 350);
 }
 
+// Faded (suggestion) or solid (saved), and whether the small x shows. Held back while a
+// wheel is being moved, so nothing shifts under the finger.
+function refreshTimeLook() {
+    if (hourWheel.busy() || minuteWheel.busy()) return;
+    timeInline.classList.toggle('ghost', !timeIsSet);
+    clearBtn.style.visibility = timeIsSet ? 'visible' : 'hidden';      // keeps its space, so the digits never jump
+    clearBtn.tabIndex = timeIsSet ? 0 : -1;
+}
+
 function writeTime() {
+    // Still moving: wait for it to stop, so the save never interrupts the gesture.
+    if (hourWheel.busy() || minuteWheel.busy()) { timeWriteTimer = setTimeout(writeTime, 200); return; }
     timeDirty = false;
     const mine = myStatusToday();
     if (!mine || mine.status !== 'later') return;
@@ -843,7 +904,7 @@ function writeTime() {
 function updateTimeInline(mine) {
     const wasHidden = timeInline.hidden;
     timeInline.hidden = !mine;
-    if (!mine) { timeDirty = false; return; }
+    if (!mine) { timeDirty = false; ghostWasShowing = false; return; }
     // While the person is mid-scroll, or their change is about to be saved, leave it alone.
     if (!timeDirty && !hourWheel.busy() && !minuteWheel.busy()) {
         const saved = /^\d\d:\d\d$/.test(mine.laterTime || '') ? mine.laterTime : null;
@@ -868,9 +929,12 @@ function updateTimeInline(mine) {
         syncTime();
         placing = false;
     }
-    clearBtn.hidden = !timeIsSet;
+    refreshTimeLook();
     timeInline.setAttribute('aria-label', timeIsSet ? `Later at ${timeInline.dataset.value}` : `Suggested time ${timeInline.dataset.value}, not saved. Tap or scroll to use it`);
-    if (wasHidden) playWheelHint();
+    // The suggestion has just appeared (status became Later, or the time was removed).
+    const ghostNow = !timeIsSet;
+    if (ghostNow && !ghostWasShowing) playRoll();
+    ghostWasShowing = ghostNow;
 }
 
 // Tapping anywhere on a faded suggestion accepts it.
@@ -889,22 +953,22 @@ clearBtn.addEventListener('click', () => {
     if (mine && mine.status === 'later') setMine('later', null, Boolean(mine.backcountry), 0);
 });
 
-// The first few times the digits appear, they dip and spring back to show that they
-// scroll. It is a CSS transform on the rows, not a real scroll, so the value never
-// changes and nothing is saved. Any touch, scroll or key stops it at once.
+// Every time the faded suggestion appears, its digits roll in like a slot machine and
+// settle on the suggested time, to show that they can be swiped. It is a CSS transform on
+// the rows, not a real scroll, so no value changes and nothing is accepted or saved. Any
+// touch, scroll or key stops it at once and the person's own movement takes over.
 const wheelEls = [hourWheel.el, minuteWheel.el];
-const stopWheelHint = () => wheelEls.forEach((w) => w.classList.remove('hint'));
-function playWheelHint() {
+const stopRoll = () => wheelEls.forEach((w) => w.classList.remove('roll'));
+function playRoll() {
     if (reducedMotion) return;
-    const played = Number(readStored(WHEEL_HINT_KEY)) || 0;
-    if (played >= WHEEL_HINT_TIMES) return;
-    writeStored(WHEEL_HINT_KEY, played + 1);
-    wheelEls.forEach((w) => w.classList.add('hint'));
+    stopRoll();
+    void hourWheel.el.offsetWidth;              // restart the animation if it was mid-way
+    wheelEls.forEach((w) => w.classList.add('roll'));
 }
 for (const w of wheelEls) {
-    for (const type of ['pointerdown', 'touchstart', 'wheel', 'keydown']) w.addEventListener(type, stopWheelHint, { passive: true });
+    for (const type of ['pointerdown', 'touchstart', 'wheel', 'keydown']) w.addEventListener(type, stopRoll, { passive: true });
 }
-minuteWheel.el.addEventListener('animationend', stopWheelHint);     // the minute wheel finishes last
+minuteWheel.el.addEventListener('animationend', stopRoll);     // the minute wheel finishes last
 
 // ---------------------------------------------------------------------------
 // Banner (offline / errors)

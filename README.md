@@ -23,18 +23,26 @@ is heading up later (and when).
   `. - '`, single spaces between words. Unique regardless of case, one name per person.
   Asked exactly once per account: it is stored in the database, so a second device
   already has it. Can be changed later ("..." in the footer, "Change name").
-- **Statuses: tap your dot.** Your own row is pinned at the top. Tapping its coloured
-  dot moves to the next status: Skiing (green) -> Later (yellow) -> Working (red) ->
-  Skiing. With no status today the dot is an empty outline and the first tap sets
-  Skiing. The row changes at once; the save follows 800 ms after the last tap
-  (`SAVE_DELAY_MS`), so tapping through writes only the status you stop on. The dot
-  pulses on the first three visits so people find it.
+- **Statuses: tap your row.** Your own row is pinned at the top and the whole row is
+  the button (the dot is the keyboard / screen-reader handle). Each tap moves to the
+  next status: Skiing (green) -> Later (yellow) -> Working (red) -> Skiing. With no
+  status today the dot is an empty ring, the right side shows faded split-flap tiles
+  `TAP TO SET`, and the first tap sets Skiing. The row changes at once and the status
+  word (`SKIING` / `LATER` / `WORKING`) flaps on the right for 1.2 s (`WORD_MS`) so
+  each tap shows what it did. The save follows 800 ms after the last tap
+  (`SAVE_DELAY_MS`), so tapping through writes only the status you stop on.
+  - *Demo on open.* The first time the board shows each Jackson day, your dot flips
+    green -> yellow -> red and settles back on what it was (about 1 s). Nothing is
+    saved; any touch stops it; skipped under reduced motion. This replaced the old
+    pulsing ring.
   - *Later* saves with no time, and a faded `@ 13:30` (the next quarter hour in
-    Jackson) appears on your row. The hour and minute digits are themselves scrollable
-    (swipe, mouse wheel, arrow keys; 06:00-18:45 in 15-minute steps). Tapping or
-    scrolling the faded time accepts it; it saves when the digits settle. A small `x`
-    removes the time again. Ignored, nothing beyond "Later" is saved. The first three
-    times the digits appear they nudge once to show that they scroll.
+    Jackson, never past 23:45) rolls in on your row like a slot machine, every time it
+    appears, to show that it can be swiped. The roll is only an animation: nothing is
+    accepted or saved, and a touch stops it. The hour and minute digits are scrollable
+    (swipe, mouse wheel, arrow keys; any time 00:00-23:59 in single minutes) and the
+    values either side peek in faintly above and below. Tapping or scrolling the faded
+    time accepts it; it saves when the digits settle. A small `x` removes the time
+    again. Ignored, nothing beyond "Later" is saved.
   - On a phone your own row shows `@ 13:30` without the word LATER so it stays on one
     line (the yellow dot already says it); wider screens show `LATER @ 13:30`. A long
     name pushes the time to a second line.
@@ -156,7 +164,7 @@ Both scripts run only against the emulators and reset the emulator data when the
 
 ```bash
 node qc/1_rules_test.mjs                 # 82 rules checks, no dependencies
-node qc/2_ui_test.js [screenshot-dir]    # 214 browser checks, needs the playwright package
+node qc/2_ui_test.js [screenshot-dir]    # 241 browser checks, needs the playwright package
                                          # and its full Chromium (npx playwright install chromium)
 ```
 
@@ -172,12 +180,15 @@ What they cover:
 - **Browser:** signed-out load with no console errors; 390x844 phone layout with no
   horizontal overflow; tap targets >= 44px; inputs >= 16px; manifest, icons and service
   worker; Google popup sign-in (the emulator's stand-in Google page); in-app browser
-  message; board name validation and uniqueness; tapping the dot (cycle order, one
-  debounced write, empty outline, pulse); the backcountry toggle (off on every status
+  message; board name validation and uniqueness; tapping the row or the dot (cycle
+  order, one debounced write, empty ring, TAP TO SET tiles, status word after a tap,
+  pressed feedback); the once-a-day dot demo (saves nothing, stops on touch); the backcountry toggle (off on every status
   change); the faded suggested time (own row only, saved only when tapped or
-  scrolled, clamps, removed with the x); the inline scrollable digits (mouse wheel,
-  touch drag, keyboard, no page scroll while dragging), their hint animation (value
-  unchanged, off under reduced motion); one-line row at 390px;
+  scrolled, removed with the x) and its roll-in (value unchanged, stops on touch, off
+  under reduced motion); the inline scrollable digits (full 00-23 / 00-59 ranges,
+  peeking neighbours, mouse wheel, touch drag, keyboard, no page scroll while
+  dragging); real touchstart/touchmove/touchend drags on the faded digits with a
+  Pixel 7 profile; the build string in settings; one-line row at 390px;
   sign-out only through settings + confirm; name not asked again on
   a second device; board painted from the kept copy with the database unreachable and
   with no connection at all; a kept copy from yesterday not shown; a new service
@@ -227,6 +238,11 @@ See SETUP.md for the manual check after cutover.
     saved copy of the SDK for opening with no connection until the next visit online.
 11. **On a weak signal the app opens from its saved copy after 3 seconds**
     (`NETWORK_WAIT_MS` in `sw.js`) rather than waiting for the network.
+12. **Any minute of the day can be picked** (00:00-23:59), because the database rule
+    already allowed it; only the faded suggestion is rounded to a quarter hour.
+13. **The build string is typed by hand** (`BUILD` in `app.js`, shown at the bottom of
+    the "..." sheet). A static site has no build step to stamp it, so bump it whenever
+    the app files change; a test fails if it is older than the last commit's date.
 
 ## Customising
 

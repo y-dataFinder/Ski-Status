@@ -8,7 +8,7 @@
 // Clock note: the app takes "now" from the server (device clock + Firebase's offset). So
 // pages load on the real clock, and the test moves the clock afterwards with
 // setClock(); loading a page on a fake clock is itself one of the tests (section 8).
-const { chromium } = require('playwright');
+const { chromium, devices } = require('playwright');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
@@ -73,12 +73,17 @@ async function smallTapTargets(page) {
 // The guided install/setup flow opens by itself on a first visit. Contexts that test the
 // board itself start as someone who has already dismissed it; section 10 tests the flow.
 const skipIntro = (context) => context.addInitScript(() => {
-    try { localStorage.setItem('skistatus.onboard', JSON.stringify({ exited: true })); } catch (e) { /* opaque origin */ }
+    try {
+        localStorage.setItem('skistatus.onboard', JSON.stringify({ exited: true }));
+        // ...and who has already seen today's "your dot changes" demo (section 7 tests the demo itself)
+        if (!sessionStorage.getItem('qcDemo')) localStorage.setItem('skistatus.demoDay', JSON.stringify(new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Denver' }).format(new Date())));
+    } catch (e) { /* opaque origin */ }
 });
 
 // Tap your own dot until it shows the wanted status (it cycles skiing -> later -> working).
 async function dotTo(page, want) {
     await page.waitForSelector('#settings-btn', { state: 'visible' });      // sign-in state has loaded
+    await page.waitForSelector('#me-card:not(.demo)');                       // not mid-demo
     for (let i = 0; i < 4; i++) {
         if (await page.$eval('#status-dot .status-indicator', (d, w) => d.classList.contains(w), want)) return;
         await page.click('#status-dot');
@@ -249,70 +254,76 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     check('name tidied ("  Ben   M. " -> "Ben M.") and reserved under lowercased key', (await dbGet('names/ben m,')) === uid);
     check('profile written', JSON.stringify(await dbGet(`profiles/${uid}`)) === JSON.stringify({ name: 'Ben M.', nameKey: 'ben m,' }));
     await page.waitForFunction(() => document.querySelector('#me-card .user-name'));
-    check('own row pinned at top: empty dot, name, TAP THE DOT; no status buttons under it', (await page.textContent('#me-card')).replace(/\s+/g, ' ').trim().startsWith('Ben M.')
-        && (await page.textContent('#me-card .me-hint')) === 'TAP THE DOT' && (await page.$$('.status-btn')).length === 0 && !(await page.$('#me-controls')));
+    check('own row pinned at top: empty dot, name, faded TAP TO SET tiles; no status buttons under it', (await page.textContent('#me-card .user-name')) === 'Ben M.'
+        && await page.$eval('#me-card .me-hint', (h) => h.getAttribute('aria-label') === 'TAP TO SET' && h.querySelectorAll('.flap-char').length === 10 && Number(getComputedStyle(h).opacity) < 0.5 && h.getClientRects().length > 0)
+        && (await page.$$('.status-btn')).length === 0 && !(await page.$('#me-controls')));
     check('the name sheet was shown exactly once, at first sign-in', await page.$eval('#name-modal', (m) => !m.classList.contains('active')));
     check('own row is the first thing above the board', await page.evaluate(() =>
         document.getElementById('me-card').getBoundingClientRect().bottom <= document.querySelector('.column .user-card').getBoundingClientRect().top));
 
     // =====================================================================
-    // 4. Tap the dot to change status; backcountry toggle; time in line on the row (12:07 in Jackson)
+    // 4. Tap your row to change status; backcountry toggle; time in line on the row (12:07 in Jackson)
     // =====================================================================
     await setClock(page, NOON07);
     const cdp = await ctx.newCDPSession(page);
-    const shot2x = async (name) => {
-        if (!SHOTS) return;
-        await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-        await page.waitForTimeout(300);
-        await page.screenshot({ path: path.join(SHOTS, name) });
-        await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-        await page.waitForTimeout(300);
-    };
+    const dsf = async (n) => { await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: n, mobile: true }); await page.waitForTimeout(250); };
+    const shot2x = async (name) => { if (!SHOTS) return; await dsf(2); await page.screenshot({ path: path.join(SHOTS, name) }); await dsf(1); };
     const myStatus = () => dbGet(`statuses/${uid}`);
     const dbSettles = async (test) => { for (let i = 0; i < 40; i++) { const v = await myStatus(); if (v && test(v)) return v; await page.waitForTimeout(100); } return myStatus(); };
     const noSheet = () => page.$$eval('.modal', (m) => m.every((x) => !x.classList.contains('active')));
     const dotIs = () => page.$eval('#status-dot .status-indicator', (d) => d.className.replace('status-indicator ', ''));
     const vis = (sel) => page.$eval(sel, (e) => e.getClientRects().length > 0);
-    check('no <input type=time>, no status sheet, no wheel window, no "No set time" box anywhere', (await page.$$('input[type=time], #status-modal, #later-picker, #no-time-checkbox, #time-picker')).length === 0);
+    const word = () => page.$eval('#me-card .me-word', (w) => (w.getClientRects().length > 0 && w.firstChild ? w.firstChild.getAttribute('aria-label') : null));
+    const WORD_GONE = 1400;                 // the status word shows for 1.2s after a tap
+    check('no <input type=time>, no status sheet, no wheel window, no "No set time" box, no captions anywhere', (await page.$$('input[type=time], #status-modal, #later-picker, #no-time-checkbox, #time-picker, #me-tip')).length === 0);
     const dot0 = await page.$eval('#status-dot', (b) => { const r = b.getBoundingClientRect(), d = b.querySelector('.status-indicator'), cs = getComputedStyle(d);
-        return { w: r.width, h: r.height, cls: d.className, bg: cs.backgroundColor, border: cs.borderTopWidth + ' ' + cs.borderTopStyle, pulse: b.classList.contains('pulse'), label: b.getAttribute('aria-label') }; });
-    check('no status today: the dot is an empty outline', /none/.test(dot0.cls) && dot0.bg === 'rgba(0, 0, 0, 0)' && dot0.border === '2px solid', JSON.stringify(dot0));
+        return { w: r.width, h: r.height, cls: d.className, bg: cs.backgroundColor, border: cs.borderTopWidth + ' ' + cs.borderTopStyle, label: b.getAttribute('aria-label') }; });
+    check('no status today: the dot is an empty ring', /none/.test(dot0.cls) && dot0.bg === 'rgba(0, 0, 0, 0)' && dot0.border === '2px solid', JSON.stringify(dot0));
     check('dot hit area >= 44px, labelled for screen readers', dot0.w >= 44 && dot0.h >= 44 && /Tap to set Skiing/.test(dot0.label));
-    check('first visits: the dot pulses so people find it (count kept)', dot0.pulse && await page.evaluate(() => localStorage.getItem('skistatus.dotHint') === '1')
-        && await page.$eval('#status-dot', (b) => getComputedStyle(b, '::before').animationName === 'dot-pulse'));
     check('time digits and backcountry toggle not shown before a status is set', !(await vis('#time-inline')) && !(await vis('#bc-toggle')));
     await shot(page, '3_row_not_set.png');
+    await shot2x('24_tap_to_set.png');
 
-    // first tap = Skiing, shown at once, saved ~800ms after the last tap
-    await page.click('#status-dot');
-    check('first tap sets Skiing (green) on the row immediately, with a flip', (await dotIs()) === 'skiing' && await page.$eval('#status-dot', (b) => b.classList.contains('flip')
-        && getComputedStyle(b.querySelector('.status-indicator')).animationName === 'dot-flip') && /Just now/.test(await page.textContent('#me-card .last-updated')));
-    check('pulse stops once the dot has been tapped', !(await page.$eval('#status-dot', (b) => b.classList.contains('pulse'))));
-    await page.waitForTimeout(400);
-    check('nothing is written yet 400ms after the tap (debounce)', (await myStatus()) === null);
+    // tap anywhere on the row (here: the name) = Skiing, shown at once, saved ~800ms after the last tap
+    const nameBox = await page.locator('#me-card .user-name').boundingBox();
+    await page.mouse.move(nameBox.x + 10, nameBox.y + nameBox.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(200);
+    check('pressed feedback while a finger is on the row', await page.$eval('#me-card', (c) => getComputedStyle(c).backgroundColor) !== 'rgb(0, 0, 0)');
+    await page.mouse.up();
+    check('tapping the NAME (not the dot) sets Skiing (green) at once, with a flip', (await dotIs()) === 'skiing' && await page.$eval('#status-dot', (b) => b.classList.contains('flip')
+        && getComputedStyle(b.querySelector('.status-indicator')).animationName === 'dot-flip'));
+    check('the status word SKIING flaps on the right of the row; TAP TO SET and the "ago" text are out of the way', (await word()) === 'SKIING'
+        && await page.$eval('#me-card .me-word .flap', (f) => f.classList.contains('flip')) && !(await vis('#me-card .me-hint')) && !(await vis('#me-card .last-updated')));
+    if (SHOTS) { await dsf(2); await page.click('#me-card .user-name'); await page.waitForTimeout(500); await page.screenshot({ path: path.join(SHOTS, '25_status_flap.png') }); await page.click('#me-card .user-name'); await page.click('#me-card .user-name'); await dsf(1); }
+    await page.waitForSelector('#me-card .status-indicator.skiing');
+    check('nothing is written yet shortly after the tap (debounce)', (await myStatus()) === null);
     let st = await dbSettles((v) => v.status === 'skiing');
-    check('saved by itself about 800ms after the tap: right shape, no sheet, no Save button', st && st.status === 'skiing' && st.name === 'Ben M.' && st.date === today && st.backcountry === false
+    check('saved by itself about 800ms after the last tap: right shape, no sheet, no Save button', st && st.status === 'skiing' && st.name === 'Ben M.' && st.date === today && st.backcountry === false
         && typeof st.updatedAt === 'number' && Object.keys(st).length === 5 && await noSheet() && !(await page.$('#save-status-btn')), JSON.stringify(st));
+    await page.waitForTimeout(WORD_GONE);
+    check('after ~1.2s the word gives way to the normal content ("Just now")', (await word()) === null && /Just now|\dm ago/.test(await page.textContent('#me-card .last-updated')) && await vis('#me-card .last-updated'));
 
     // cycling: skiing -> later -> working -> skiing; only the status you stop on is written
     const seen = new Set();
     let watching = true;
     const watcher = (async () => { while (watching) { const v = await myStatus(); if (v) seen.add(v.status); await new Promise((r) => setTimeout(r, 60)); } })();
     await page.click('#status-dot');
-    const second = await dotIs();
-    await page.click('#status-dot');
-    const third = await dotIs();
+    const second = [await dotIs(), await word()];
+    await page.click('#me-card .user-name');
+    const third = [await dotIs(), await word()];
     await page.waitForTimeout(1500);
     watching = false; await watcher;
-    check('cycle order: Skiing -> Later (yellow) -> Working (red)', second === 'later' && third === 'working', `${second} ${third}`);
+    check('cycle order Skiing -> Later (yellow) -> Working (red), by the dot or the row, each tap showing its word', second.join() === 'later,LATER' && third.join() === 'working,WORKING', `${second} ${third}`);
     check('two quick taps = one write: "later" never reached the database, "working" did', seen.has('working') && !seen.has('later'), [...seen].join());
     await page.click('#status-dot');
     check('Working -> Skiing completes the cycle', (await dotIs()) === 'skiing');
     st = await dbSettles((v) => v.status === 'skiing');
     check('dot colours: green / yellow / red', await page.evaluate(() => ['skiing', 'later', 'working'].map((c) => { const d = document.createElement('span'); d.className = 'status-indicator ' + c; document.body.append(d);
         const col = getComputedStyle(d).backgroundColor; d.remove(); return col; }).join('|')) === 'rgb(0, 255, 0)|rgb(255, 255, 0)|rgb(255, 0, 0)');
+    await page.waitForTimeout(WORD_GONE);
 
-    // backcountry: small toggle on the row, off on every status change
+    // backcountry: small toggle on the row, off on every status change; tapping it does not cycle
     const bc = () => page.$eval('#bc-toggle', (b) => { const r = b.getBoundingClientRect(), n = document.querySelector('#me-card .user-name').getBoundingClientRect();
         return { on: b.getAttribute('aria-pressed') === 'true', inRow: !!b.closest('#me-card'), afterName: r.left >= n.left, w: r.width, h: r.height,
             small: parseFloat(getComputedStyle(b).fontSize) <= 16, ring: getComputedStyle(b.querySelector('.bc-ring')).borderTopColor }; });
@@ -321,45 +332,59 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     await page.click('#bc-toggle');
     st = await dbSettles((v) => v.backcountry === true);
     b0 = await bc();
-    check('tapping the toggle saves backcountry on (orange ring), status unchanged', st.backcountry === true && st.status === 'skiing' && b0.on && b0.ring === 'rgb(255, 153, 0)'
+    check('tapping the toggle saves backcountry on (orange ring) and does NOT cycle the status', st.backcountry === true && st.status === 'skiing' && (await dotIs()).startsWith('skiing') && b0.on && b0.ring === 'rgb(255, 153, 0)'
         && await page.$eval('#me-card .status-indicator', (d) => d.classList.contains('backcountry')), JSON.stringify([st, b0]));
     await shot2x('17_dot_cycle.png');
+
+    // Later: saved with no time. After the word, a faded "@ 12:15" rolls in on the row.
+    const rollState = () => page.evaluate(() => ({ cls: [...document.querySelectorAll('#time-inline .wheel')].map((w) => w.classList.contains('roll')).join(),
+        anim: getComputedStyle(document.querySelector('#wheel-hour .selected > *')).animationName, dur: getComputedStyle(document.querySelector('#wheel-hour .selected > *')).animationDuration,
+        delay: getComputedStyle(document.querySelector('#wheel-minute .selected > *')).animationDelay, iter: getComputedStyle(document.querySelector('#wheel-hour .selected > *')).animationIterationCount,
+        moving: new DOMMatrix(getComputedStyle(document.querySelector('#wheel-hour .selected > *')).transform).m42, value: document.getElementById('time-inline').dataset.value,
+        ghost: document.getElementById('time-inline').classList.contains('ghost') }));
+    if (SHOTS) await dsf(2);
     await page.click('#status-dot');
-    const hintAtFirst = await page.evaluate(() => ({ cls: [...document.querySelectorAll('#time-inline .wheel')].map((w) => w.classList.contains('hint')).join(),
-        anim: getComputedStyle(document.querySelector('#wheel-hour .selected')).animationName, dur: getComputedStyle(document.querySelector('#wheel-hour .selected')).animationDuration,
-        delay: getComputedStyle(document.querySelector('#wheel-minute .selected')).animationDelay }));
+    check('Later: the word LATER shows first; the time is not there yet', (await word()) === 'LATER' && !(await vis('#time-inline')));
+    await page.waitForFunction(() => document.getElementById('time-inline').getClientRects().length > 0, null, { timeout: 3000 });
+    await page.waitForTimeout(200);
+    const roll = await rollState();
+    if (SHOTS) { await page.screenshot({ path: path.join(SHOTS, '23_ghost_roll.png') }); await dsf(1); }
+    check('when the faded suggestion appears its digits ROLL in: ~1s, once, minute column staggered, really moving', roll.cls === 'true,true' && roll.anim === 'wheel-roll' && roll.dur === '0.9s'
+        && roll.delay === '0.12s' && roll.iter === '1' && Math.abs(roll.moving) > 1, JSON.stringify(roll));
+    check('during the roll the value is already the suggestion and nothing is accepted', roll.value === '12:15' && roll.ghost);
     st = await dbSettles((v) => v.status === 'later');
     check('changing status puts backcountry back to OFF', st.status === 'later' && st.backcountry === false && !(await bc()).on, JSON.stringify(st));
     check('nothing about backcountry is kept on the device', await page.evaluate(() => Object.keys(localStorage).every((k) => !/backcountry|bc/i.test(k))));
-
-    // Later: saved with no time; faded "@ 12:15" on the row, whose digits scroll
+    await page.waitForTimeout(1200);
     const ti = () => page.$eval('#time-inline', (t) => { const r = t.getBoundingClientRect(), h = t.querySelector('#wheel-hour'), m = t.querySelector('#wheel-minute'), row = document.getElementById('me-card').getBoundingClientRect();
-        return { shown: r.width > 0, ghost: t.classList.contains('ghost'), value: t.dataset.value, opacity: Number(getComputedStyle(h).opacity),
-            hour: h.querySelector('.selected').textContent, minute: m.querySelector('.selected').textContent, tiles: h.querySelectorAll('.selected .flap-char').length,
-            hw: h.getBoundingClientRect().width, hh: h.clientHeight, rowH: h.querySelector('.wheel-item').offsetHeight, snap: getComputedStyle(h).scrollSnapType, overscroll: getComputedStyle(h).overscrollBehaviorY,
-            touch: getComputedStyle(h).touchAction, role: h.getAttribute('role'), tab: h.tabIndex, options: [...h.querySelectorAll('[role=option]')].map((o) => o.textContent).join(),
-            mOptions: [...m.querySelectorAll('[role=option]')].map((o) => o.textContent).join(), at: t.textContent.includes('@'),
-            clear: t.querySelector('#time-clear').getClientRects().length > 0, hint: [h, m].map((w) => w.classList.contains('hint')).join(),
-            oneLine: row.height <= 62 && r.top >= row.top && r.bottom <= row.bottom, rowHeight: row.height, scrollTop: h.scrollTop }; });
+        const sel = h.querySelector('.selected'), hb = h.getBoundingClientRect(), peek = (el) => { if (!el) return 0; const b = el.getBoundingClientRect(); return Math.max(0, Math.min(b.bottom, hb.bottom) - Math.max(b.top, hb.top)); };
+        return { shown: r.width > 0, ghost: t.classList.contains('ghost'), value: t.dataset.value, opacity: Number(getComputedStyle(sel).opacity),
+            hour: sel.textContent, minute: m.querySelector('.selected').textContent, tiles: sel.querySelectorAll('.flap-char').length,
+            hh: h.clientHeight, rowH: sel.offsetHeight, snap: getComputedStyle(h).scrollSnapType, overscroll: getComputedStyle(h).overscrollBehaviorY,
+            touch: getComputedStyle(h).touchAction, role: h.getAttribute('role'), tab: h.tabIndex, options: [...h.querySelectorAll('[role=option]')].map((o) => o.textContent),
+            mOptions: [...m.querySelectorAll('[role=option]')].map((o) => o.textContent), at: t.textContent.includes('@'),
+            clear: getComputedStyle(t.querySelector('#time-clear')).visibility === 'visible', roll: [h, m].map((w) => w.classList.contains('roll')).join(),
+            above: sel.previousElementSibling.textContent, below: sel.nextElementSibling.textContent, peekAbove: peek(sel.previousElementSibling), peekBelow: peek(sel.nextElementSibling),
+            peekOpacity: Number(getComputedStyle(sel.nextElementSibling).opacity), centred: Math.abs((hb.top + hb.bottom) / 2 - (sel.getBoundingClientRect().top + sel.getBoundingClientRect().bottom) / 2) <= 1,
+            oneLine: row.height <= 78 && r.top >= row.top && r.bottom <= row.bottom, rowHeight: row.height, scrollTop: h.scrollTop }; });
     let t0 = await ti();
     check('Later saves at once with NO time', !('laterTime' in st) && Object.keys(st).length === 5, JSON.stringify(st));
-    check('a faded "@ 12:15" appears on your row (next quarter hour in Jackson), not saved', t0.shown && t0.ghost && t0.value === '12:15' && t0.at && t0.opacity < 0.5 && t0.hour === '12' && t0.minute === '15' && !t0.clear, JSON.stringify(t0));
-    check('the digits are split-flap tiles inside one-row scroll-snap boxes (06-18, 00/15/30/45), focusable listboxes', t0.tiles === 2 && t0.snap.startsWith('y') && t0.hh === t0.rowH && t0.rowH >= 44
-        && t0.options === '06,07,08,09,10,11,12,13,14,15,16,17,18' && t0.mOptions === '00,15,30,45' && t0.role === 'listbox' && t0.tab === 0, JSON.stringify(t0));
+    check('after the roll: stopped, settled on "@ 12:15" (next quarter hour in Jackson), still faded, nothing saved by it', t0.roll === 'false,false' && t0.shown && t0.ghost && t0.value === '12:15' && t0.at
+        && t0.opacity < 0.5 && t0.hour === '12' && t0.minute === '15' && !t0.clear && t0.centred && !('laterTime' in (await myStatus())), JSON.stringify(t0));
+    check('full ranges in single steps: hours 00-23, minutes 00-59', t0.options.length === 24 && t0.options[0] === '00' && t0.options[23] === '23' && t0.mOptions.length === 60 && t0.mOptions[0] === '00' && t0.mOptions[1] === '01' && t0.mOptions[59] === '59');
+    check('the digits are split-flap tiles in scroll-snap boxes, focusable listboxes', t0.tiles === 2 && t0.snap.startsWith('y') && t0.role === 'listbox' && t0.tab === 0, JSON.stringify(t0.snap));
+    check('neighbouring values peek in faintly above and below (11 / 13 around 12), so it reads as scrollable', t0.above === '11' && t0.below === '13' && t0.peekAbove >= 8 && t0.peekBelow >= 8
+        && t0.peekAbove < t0.rowH && t0.peekOpacity < 0.5 && t0.hh > t0.rowH, `${t0.peekAbove} ${t0.peekBelow} ${t0.peekOpacity}`);
     check('digits cannot drag the page: overscroll-behavior contain, touch-action pan-y', t0.overscroll === 'contain' && t0.touch === 'pan-y');
     check('the row stays on ONE line at 390px (short name), no sideways scroll', t0.oneLine && await page.evaluate(() => document.documentElement.scrollWidth <= 390), `row ${t0.rowHeight}px`);
-    check('first appearance: digits play the scroll hint (600ms, minute staggered)', hintAtFirst.cls === 'true,true' && hintAtFirst.anim === 'wheel-hint' && hintAtFirst.dur === '0.6s' && hintAtFirst.delay === '0.12s', JSON.stringify(hintAtFirst));
     check('the suggestion never shows on other people\'s rows (Zoe is Later with no time)', (await page.$$('.column .ghost, .column .wheel, .column .time-inline')).length === 0);
     await shot2x('16_ghost_time.png');
-    await page.waitForTimeout(1100);
-    t0 = await ti();
-    check('after the hint: stopped, value unchanged (12:15), still a suggestion, nothing saved by it', t0.hint === 'false,false' && t0.value === '12:15' && t0.ghost && !('laterTime' in (await myStatus())), JSON.stringify(t0));
 
-    // accept by tapping
+    // accept by tapping the faded time (does not cycle the status)
     await page.click('#wheel-hour');
     st = await dbSettles((v) => v.laterTime === '12:15');
     t0 = await ti();
-    check('tapping the faded time accepts it: solid, saved as 12:15, small x appears', st.laterTime === '12:15' && !t0.ghost && t0.opacity === 1 && t0.clear && t0.value === '12:15', JSON.stringify([st, t0]));
+    check('tapping the faded time accepts it: solid, saved as 12:15, small x appears, status still Later', st.laterTime === '12:15' && st.status === 'later' && !t0.ghost && t0.opacity === 1 && t0.clear && t0.value === '12:15', JSON.stringify([st, t0]));
 
     // scrolling the digits
     const tp = () => page.$eval('#time-inline', (e) => e.dataset.value);
@@ -368,38 +393,41 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     const centre = async (id) => { const b = await page.locator(id).boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
     const ROW = t0.rowH;
     const spin = async (id, rows) => { const c = await centre(id); await page.mouse.move(c.x, c.y); await page.mouse.wheel(0, rows * ROW); };
-    const drag = async (id, rows) => { const c = await centre(id); await cdp.send('Input.synthesizeScrollGesture', { x: c.x, y: c.y, yDistance: -rows * ROW, gestureSourceType: 'touch', speed: 300 }); };
+    const drag = async (id, rows) => { const c = await centre(id); await cdp.send('Input.synthesizeScrollGesture', { x: c.x, y: c.y, yDistance: -rows * ROW, gestureSourceType: 'touch', speed: 200 }); };
     await spin('#wheel-hour', 1);
     check('mouse wheel on the hour digits: 12 -> 13, snaps, saves itself', await settles('13:15') && await saves('13:15'), await tp());
-    check('after settling the digits rest exactly on a value', (await ti()).scrollTop === 7 * ROW && (await ti()).hour === '13');
+    check('after settling the digits rest exactly on a value, centred', (await ti()).scrollTop === 13 * ROW && (await ti()).hour === '13' && (await ti()).centred);
     await drag('#wheel-minute', 1);
-    check('touch drag on the minute digits: 15 -> 30, saves itself', await settles('13:30') && await saves('13:30'), await tp());
+    check('touch drag on the minute digits: single-minute steps (15 -> 16), saves itself', await settles('13:16') && await saves('13:16'), await tp());
     await drag('#wheel-hour', -3);
-    check('touch drag on the hour digits: 13 -> 10', await settles('10:30') && await saves('10:30'), await tp());
+    check('touch drag on the hour digits: 13 -> 10', await settles('10:16') && await saves('10:16'), await tp());
     await page.focus('#wheel-hour');
     await page.keyboard.press('End');
-    check('keyboard: End -> 18', await settles('18:30'), await tp());
+    check('keyboard: End -> 23', await settles('23:16'), await tp());
     await page.keyboard.press('ArrowDown');
     await page.waitForTimeout(400);
-    check('non-looping: stays on 18 past the end', (await tp()) === '18:30');
+    check('non-looping: stays on 23 past the end', (await tp()) === '23:16');
     await page.keyboard.press('Home');
-    check('keyboard: Home -> 06', await settles('06:30'), await tp());
-    for (let k = 0; k < 8; k++) await page.keyboard.press('ArrowDown');
+    check('keyboard: Home -> 00', await settles('00:16'), await tp());
+    for (let k = 0; k < 14; k++) await page.keyboard.press('ArrowDown');
     await page.keyboard.press('ArrowUp');
-    check('keyboard: ArrowDown x8, ArrowUp -> 13', await settles('13:30'), await tp());
+    check('keyboard: ArrowDown x14, ArrowUp -> 13', await settles('13:16'), await tp());
     await page.focus('#wheel-minute');
-    await page.keyboard.press('ArrowDown');
-    check('keyboard on minutes: 30 -> 45; max of the range is 18:45', await settles('13:45') && await saves('13:45'), await tp());
-    await page.keyboard.press('ArrowUp');
-    check('back to 13:30, saved', await settles('13:30') && await saves('13:30'));
+    await page.keyboard.press('End');
+    check('keyboard on minutes: End -> 59 (23:59 is reachable)', await settles('13:59') && await saves('13:59'), await tp());
+    await page.keyboard.press('Home');
+    check('keyboard on minutes: Home -> 00', await settles('13:00'), await tp());
+    for (let k = 0; k < 10; k++) await page.keyboard.press('PageDown');
+    check('minutes to 30 (PageDown x10); saved', await settles('13:30') && await saves('13:30'), await tp());
     await page.waitForTimeout(500);
     st = await myStatus();
     check('saved status has the right shape', st.name === 'Ben M.' && st.status === 'later' && st.laterTime === '13:30' && st.backcountry === false && st.date === today && Object.keys(st).length === 6, JSON.stringify(st));
+    check('none of that scrolling or key work cycled the status', (await dotIs()) === 'later');
 
     // dragging the digits must not scroll the page (short viewport so the page can scroll)
     await page.setViewportSize({ width: 390, height: 420 });
     await page.evaluate(() => window.scrollTo(0, 0));
-    await page.focus('#wheel-hour'); await page.keyboard.press('End'); await settles('18:30');
+    await page.focus('#wheel-hour'); await page.keyboard.press('End'); await settles('23:30');
     await page.waitForTimeout(500);
     await drag('#wheel-hour', 4);                      // already at the last value: nothing left to scroll inside
     await page.waitForTimeout(300);
@@ -409,40 +437,49 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     check('dragging on the digits does not scroll the page (the same drag elsewhere does)', pageY1 === 0 && pageY2 > 50, `${pageY1} ${pageY2}`);
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.focus('#wheel-hour'); for (let k = 0; k < 5; k++) await page.keyboard.press('ArrowUp');
+    await page.focus('#wheel-hour'); for (let k = 0; k < 10; k++) await page.keyboard.press('ArrowUp');
     check('back to 13:30', await settles('13:30') && await saves('13:30'));
 
     await page.click('#bc-toggle');
     st = await dbSettles((v) => v.backcountry === true);
     check('backcountry toggle keeps the time (changing gear is not changing status)', st.backcountry === true && st.laterTime === '13:30', JSON.stringify(st));
-    check('tap targets >= 44px on the row (dot, BC, x is 30x44)', (await smallTapTargets(page)).length === 0, (await smallTapTargets(page)).join('; '));
+    check('tap targets >= 44px on the row (dot, BC, x)', (await smallTapTargets(page)).length === 0, (await smallTapTargets(page)).join('; '));
     check('own row is not duplicated in the board list', !(await boardNames(page)).includes('Ben M.'));
     t0 = await ti();
     check('with a saved time and BC on the row is still one line at 390px', t0.oneLine && await page.evaluate(() => document.documentElement.scrollWidth <= 390), `row ${t0.rowHeight}px`);
     await shot(page, '4_signed_in_board.png');
     await shot2x('18_inline_time.png');
+    await shot2x('22_inline_time_peek.png');
 
-    // the small x removes the time; the suggestion comes back, faded
+    // the small x removes the time; the suggestion comes back, faded, and rolls in again
     await page.click('#time-clear');
+    await page.waitForTimeout(120);
+    const roll2 = await rollState();
     st = await dbSettles((v) => !('laterTime' in v));
+    check('the small x removes the time: saved as plain Later (backcountry kept), status not cycled', st.status === 'later' && !('laterTime' in st) && st.backcountry === true && (await dotIs()).startsWith('later'), JSON.stringify(st));
+    check('the suggestion is back and rolls in again (every appearance)', roll2.cls === 'true,true' && roll2.ghost && roll2.value === '12:15', JSON.stringify(roll2));
+    await page.dispatchEvent('#wheel-hour', 'pointerdown');
+    check('a touch during the roll stops it at once', (await rollState()).cls === 'false,false' && (await ti()).ghost && !('laterTime' in (await myStatus())));
     t0 = await ti();
-    check('the small x removes the time: saved as plain Later (backcountry kept), suggestion faded again', st.status === 'later' && !('laterTime' in st) && st.backcountry === true && t0.ghost && !t0.clear && t0.value === '12:15', JSON.stringify([st, t0]));
+    check('x hidden again but its space kept (digits do not jump)', !t0.clear && await page.$eval('#time-clear', (x) => x.getBoundingClientRect().width > 0));
     await shot(page, '5_later_no_time.png');
-    // the suggestion follows Jackson's clock and stays inside 06:00-18:45
+    // the suggestion follows Jackson's clock: always the next quarter hour, never past 23:45
     const ghostAt = async (hh, mm) => { await setClock(page, new Date(denverInstant(today, hh, mm).getTime() + 30000)); await page.waitForTimeout(250); return tp(); };
-    check('suggestion clamps up to 06:00 (03:00 in Jackson)', (await ghostAt(3, 0)) === '06:00', await tp());
-    check('suggestion clamps down to 18:45 (20:10 in Jackson)', (await ghostAt(20, 10)) === '18:45');
+    check('suggestion at 03:00 in Jackson is 03:15 (no 06:00 floor any more)', (await ghostAt(3, 0)) === '03:15', await tp());
+    check('suggestion at 20:10 is 20:15 (no 18:45 ceiling any more)', (await ghostAt(20, 10)) === '20:15', await tp());
     check('on the quarter hour the suggestion is the next one (12:15 -> 12:30)', (await ghostAt(12, 15)) === '12:30', await tp());
+    check('late at night it stays at 23:45 (23:50 -> 23:45)', (await ghostAt(23, 50)) === '23:45', await tp());
     await setClock(page, NOON07);
     await page.waitForTimeout(400);
     check('none of that was saved', !('laterTime' in (await myStatus())) && (await tp()) === '12:15');
     // accept by scrolling
     await spin('#wheel-minute', 1);
-    check('scrolling the faded digits accepts and saves in one go (12:15 -> 12:30)', await settles('12:30') && await saves('12:30') && !(await ti()).ghost, await tp());
+    check('scrolling the faded digits accepts and saves in one go (12:15 -> 12:16)', await settles('12:16') && await saves('12:16') && !(await ti()).ghost, await tp());
 
     // Skiing again (two taps: later -> working -> skiing)
     await dotTo(page, 'skiing');
     const skiing = await dbSettles((v) => v.status === 'skiing');
+    await page.waitForTimeout(WORD_GONE);
     check('moving on to skiing drops laterTime and backcountry; time digits gone', skiing.status === 'skiing' && !('laterTime' in skiing) && skiing.backcountry === false && !(await vis('#time-inline')), JSON.stringify(skiing));
     check('own Skiing row shows the "ago" text again', /^(Just now|\d+[mh] ago)$/.test(await page.textContent('#me-card .last-updated')));   // clock is faked here, so the exact age varies
 
@@ -527,21 +564,47 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     check('recovers by itself (silent retry) once the profile is readable, no tap needed', (await page.textContent('#me-card .user-name')) === 'Benny');
     errors.length = 0;
 
-    // Wheel hint is skipped under prefers-reduced-motion
+    // Reduced motion: no roll, no opening demo
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    await page.evaluate(() => localStorage.removeItem('skistatus.wheelHint'));
-    await page.reload();
-    await page.waitForSelector('#me-card .user-name');
-    await page.evaluate(() => localStorage.removeItem('skistatus.dotHint'));
+    await page.evaluate(() => { sessionStorage.setItem('qcDemo', '1'); localStorage.removeItem('skistatus.demoDay'); });
     await page.reload();
     await page.waitForSelector('#me-card .user-name');
     await page.waitForSelector('.column .user-card');
+    await page.waitForSelector('#settings-btn', { state: 'visible' });
+    const sampleDot = async (ms) => { const out = []; for (let t = 0; t < ms; t += 60) { out.push(await page.$eval('#status-dot .status-indicator', (d) => d.className.replace('status-indicator ', '').split(' ')[0])); await page.waitForTimeout(60); } return out.filter((v, k) => k === 0 || v !== out[k - 1]); };
+    check('prefers-reduced-motion: no opening demo on the dot', (await sampleDot(1500)).join() === 'skiing');
     await dotTo(page, 'later');
-    await page.waitForTimeout(150);
-    check('prefers-reduced-motion: digits appear with no hint animation, and the dot does not pulse', await page.$eval('#time-inline', (e) => e.getClientRects().length > 0)
-        && (await page.$$eval('.wheel', (w) => w.some((x) => x.classList.contains('hint')))) === false
-        && await page.$eval('#wheel-hour .selected', (e) => getComputedStyle(e).animationName === 'none') && await page.evaluate(() => localStorage.getItem('skistatus.wheelHint') === null)
-        && !(await page.$eval('#status-dot', (b) => b.classList.contains('pulse'))) && await page.evaluate(() => localStorage.getItem('skistatus.dotHint') === null));
+    await page.waitForFunction(() => document.getElementById('time-inline').getClientRects().length > 0, null, { timeout: 3000 });
+    await page.waitForTimeout(100);
+    check('prefers-reduced-motion: the suggestion appears with no roll', (await page.$$eval('.wheel', (w) => w.some((x) => x.classList.contains('roll')))) === false
+        && await page.$eval('#wheel-hour .selected > *', (e) => getComputedStyle(e).animationName === 'none'));
+    await page.click('#wheel-minute');
+    await dbSettles((v) => typeof v.laterTime === 'string');
+    await dotTo(page, 'working');
+    await dbSettles((v) => v.status === 'working');
+
+    // Opening demo: first time the board shows each day, the dot flips green -> yellow -> red and settles back
+    await page.emulateMedia({ reducedMotion: null });
+    await page.evaluate(() => localStorage.removeItem('skistatus.demoDay'));
+    const beforeDemo = await myStatus();
+    await page.reload();
+    await page.waitForSelector('#settings-btn', { state: 'visible' });
+    const demoSeq = await sampleDot(2200);
+    check('opening demo: dot flips green -> yellow -> red and settles back on the real status (working)', demoSeq.join() === 'working,skiing,later,working', demoSeq.join());
+    check('the demo saved nothing and is remembered for the day', JSON.stringify(await myStatus()) === JSON.stringify(beforeDemo) && await page.evaluate(() => JSON.parse(localStorage.getItem('skistatus.demoDay'))) === today
+        && !(await page.$eval('#me-card', (c) => c.classList.contains('demo'))));
+    await page.reload();
+    await page.waitForSelector('#settings-btn', { state: 'visible' });
+    check('same day, next open: no demo', (await sampleDot(1500)).join() === 'working');
+    await page.evaluate(() => localStorage.removeItem('skistatus.demoDay'));
+    await page.reload();
+    await page.waitForSelector('#me-card.demo', { timeout: 5000 });
+    await page.dispatchEvent('#me-card', 'pointerdown');
+    check('a touch stops the demo at once, back on the real status', !(await page.$eval('#me-card', (c) => c.classList.contains('demo'))) && (await sampleDot(900)).join() === 'working');
+    check('demo does not write anything even when interrupted', JSON.stringify(await myStatus()) === JSON.stringify(beforeDemo));
+    await page.evaluate(() => sessionStorage.removeItem('qcDemo'));
+    await dotTo(page, 'later');
+    await page.waitForFunction(() => document.getElementById('time-inline').getClientRects().length > 0, null, { timeout: 3000 });
     await page.click('#wheel-minute');
     await dbSettles((v) => typeof v.laterTime === 'string');
     await page.emulateMedia({ reducedMotion: null });
@@ -558,7 +621,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     await setClock(page, denverInstant(tomorrow, 0, 0));
     await page.waitForFunction(() => document.querySelectorAll('.column .user-card').length === 0 && document.getElementById('board-message').textContent !== 'Loading...', null, { timeout: 10000 }).catch(() => {});
     check('Jackson date rollover: board empties without a reload', (await page.textContent('#board-message')) === 'No one has posted today.', await page.textContent('#board-message') + '|' + await page.textContent('#me-card'));
-    check('own row resets after rollover: empty dot, TAP THE DOT, no time digits', (await page.textContent('#me-card .me-hint')) === 'TAP THE DOT'
+    check('own row resets after rollover: empty ring, TAP TO SET tiles, no time digits', await page.$eval('#me-card .me-hint', (h) => h.getAttribute('aria-label') === 'TAP TO SET' && h.getClientRects().length > 0)
         && await page.$eval('#status-dot .status-indicator', (d) => d.classList.contains('none')) && !(await page.$eval('#time-inline', (t) => t.getClientRects().length > 0)));
     await setClock(page, new Date());
 
@@ -570,6 +633,12 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     await page.click('#settings-btn');
     await page.waitForSelector('#settings-modal.active');
     await page.waitForTimeout(400);
+    const buildShown = await page.textContent('#settings-build');
+    const buildInCode = (appSource.match(/const BUILD = '([^']+)'/) || [])[1];
+    let lastCommitDay = '';
+    try { lastCommitDay = require('child_process').execSync('git log -1 --format=%cs -- app.js index.html styles.css sw.js', { cwd: path.join(__dirname, '..') }).toString().trim(); } catch (e) { /* not a git checkout */ }
+    check('settings sheet shows the build string, and it is not older than the last commit to the app files', buildShown === `Build ${buildInCode}` && /^\d{4}-\d\d-\d\d[a-z]?$/.test(buildInCode)
+        && (!lastCommitDay || buildInCode.slice(0, 10) >= lastCommitDay), `${buildShown} vs last commit ${lastCommitDay}`);
     check('settings sheet: Change name and Sign out, tap targets >= 44px', await page.isVisible('#change-name-btn') && await page.isVisible('#sign-out-btn') && (await smallTapTargets(page)).length === 0, (await smallTapTargets(page)).join('; '));
     await page.click('#sign-out-btn');
     check('Sign out asks first; nothing happens yet', await page.isVisible('#sign-out-confirm-btn') && !(await page.isVisible('#sign-out-btn')) && (await page.textContent('#me-card .user-name')) === 'Benny');
@@ -925,8 +994,11 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         k = await card(pg);
         check('one tap confirms the name and lands on the board: no "first status" card, no "done" card', !k.open && k.saved.done === true && (await pg.textContent('#me-card .user-name')) === 'Newbie'
             && (await boardNames(pg)).includes('Marko') && await pg.$$eval('.modal', (m) => m.every((x) => !x.classList.contains('active'))));
-        check('on the board the tappable dot is pulsing (empty outline, TAP THE DOT)', await pg.$eval('#status-dot', (b) => b.classList.contains('pulse') && b.querySelector('.status-indicator').classList.contains('none'))
-            && (await pg.textContent('#me-card .me-hint')) === 'TAP THE DOT');
+        const landed = [];
+        for (let t = 0; t < 2000; t += 60) { landed.push(await pg.$eval('#status-dot .status-indicator', (d) => d.className.replace('status-indicator ', ''))); await pg.waitForTimeout(60); }
+        const landedSeq = landed.filter((v, n) => n === 0 || v !== landed[n - 1]).join();
+        check('on the board: empty ring, TAP TO SET tiles, and the dot plays its green/yellow/red demo', /skiing,later,working,none$/.test(landedSeq)
+            && await pg.$eval('#me-card .me-hint', (h) => h.getAttribute('aria-label') === 'TAP TO SET'), landedSeq);
         await pg.reload();
         await pg.waitForSelector('#me-card .user-name');
         check('finished flow is remembered: not shown again', !(await card(pg)).open);
@@ -1041,7 +1113,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         await pg.waitForSelector('#me-card');
         await pg.waitForTimeout(800);
         check('kept copy from a past Jackson date: none of its rows are shown', (await boardNames(pg)).length === 0 && (await pg.textContent('#board-message')) === 'Loading...'
-            && (await pg.textContent('#me-card .me-hint')) === 'TAP THE DOT' && await pg.$eval('#me-card .me-hint', (h) => h.getClientRects().length > 0));
+            && await pg.$eval('#me-card .me-hint', (h) => h.getAttribute('aria-label') === 'TAP TO SET' && h.getClientRects().length > 0));
         await c.unrouteAll({ behavior: 'ignoreErrors' });
         await pg.reload();
         await pg.waitForSelector('.column .user-card');
@@ -1116,6 +1188,82 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         }
         server.close();
         check('app code never reloads the page or prompts for an update', !/location\.reload|controllerchange|confirm\(/.test(appSource2 = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8')));
+        await c.close();
+    }
+
+    // =====================================================================
+    // 12. Real touch events on an Android phone profile (Pixel 7): the faded suggestion can be dragged
+    // =====================================================================
+    {
+        const c = await browser.newContext({ ...devices['Pixel 7'] });
+        await skipIntro(c);
+        await c.addInitScript(() => {       // as the installed app, so sign-in is offered
+            const real = window.matchMedia.bind(window);
+            window.matchMedia = (q) => (/display-mode:\s*standalone/.test(q) ? { matches: true, media: q, addEventListener() {}, removeEventListener() {} } : real(q));
+        });
+        const pg = await c.newPage();
+        const errs = [];
+        watchConsole(pg, errs);
+        await pg.goto(APP);
+        await pg.waitForSelector('#me-card');
+        check('Pixel profile: Android Chrome UA, touch, mobile', await pg.evaluate(() => /Android/.test(navigator.userAgent) && navigator.maxTouchPoints > 0 && matchMedia('(pointer: coarse)').matches));
+        await pg.tap('#me-card');
+        await googleSignIn(pg);
+        await pg.waitForSelector('#name-modal.active');
+        await pg.fill('#name-input', 'Pixel');
+        await pg.click('#name-save-btn');
+        await pg.waitForSelector('#status-dot');
+        await pg.waitForSelector('#me-card:not(.demo)');
+        await pg.tap('#me-card .user-name');            // skiing
+        await pg.tap('#me-card .user-name');            // later
+        await pg.waitForFunction(() => document.getElementById('time-inline').getClientRects().length > 0, null, { timeout: 4000 });
+        const tcdp = await c.newCDPSession(pg);
+        const state = () => pg.$eval('#time-inline', (t) => ({ v: t.dataset.value, ghost: t.classList.contains('ghost'), roll: !!t.querySelector('.roll') }));
+        const pixUid = await dbGet('names/pixel');
+        // finger drag: touchstart, a run of touchmoves, touchend
+        const fingerDrag = async (sel, dy, steps = 12) => {
+            const b = await pg.locator(sel).boundingBox();
+            const x = b.x + b.width / 2, y = b.y + b.height / 2;
+            await tcdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+            for (let k = 1; k <= steps; k++) { await tcdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y + dy * k / steps }] }); await pg.waitForTimeout(16); }
+            const mid = await state();
+            await tcdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+            return mid;
+        };
+        const s0 = await state();
+        check('Pixel: suggestion showing, faded and rolling in, straight after choosing Later', s0.ghost && s0.roll, JSON.stringify(s0));
+        // touch DURING the roll: the roll stops and the drag takes over
+        const mid = await fingerDrag('#wheel-hour', -60);
+        await pg.waitForTimeout(1200);
+        const s1 = await state();
+        const hourMoved = Number(s1.v.slice(0, 2)) - Number(s0.v.slice(0, 2));
+        check('Pixel: a finger drag on the faded HOUR digits (started mid-roll) stops the roll and moves the value', !mid.roll && hourMoved >= 1 && s1.v.slice(3) === s0.v.slice(3), `${s0.v} -> ${s1.v}`);
+        check('Pixel: that drag accepted the suggestion (solid) and the look did not change under the finger', !s1.ghost && mid.ghost === true, JSON.stringify([mid, s1]));
+        let saved = null;
+        for (let k = 0; k < 40 && !(saved && saved.laterTime === s1.v); k++) { await pg.waitForTimeout(100); saved = await dbGet(`statuses/${pixUid}`); }
+        check('Pixel: the dragged time saved itself', saved && saved.status === 'later' && saved.laterTime === s1.v, JSON.stringify(saved));
+        // remove it, then drag the faded MINUTE digits (after the roll has finished)
+        await pg.tap('#time-clear');
+        await pg.waitForTimeout(1400);
+        const s2 = await state();
+        await fingerDrag('#wheel-minute', -40);
+        await pg.waitForTimeout(1200);
+        const s3 = await state();
+        check('Pixel: a finger drag on the faded MINUTE digits moves and accepts it too', s2.ghost && !s3.ghost && Number(s3.v.slice(3)) > Number(s2.v.slice(3)), `${s2.v} -> ${s3.v}`);
+        // a small, slow drag (less than half a row) snaps back but still accepts: the digits were touched
+        await pg.tap('#time-clear');
+        await pg.waitForTimeout(1400);
+        const s4 = await state();
+        await fingerDrag('#wheel-hour', -8, 6);
+        await pg.waitForTimeout(1200);
+        const s5 = await state();
+        check('Pixel: a tiny drag snaps back to the same value (and counts as accepting it)', s5.v === s4.v && !s5.ghost, `${s4.v} -> ${s5.v}`);
+        // dragging downwards goes to earlier values
+        await fingerDrag('#wheel-hour', 60);
+        await pg.waitForTimeout(1200);
+        check('Pixel: dragging the other way goes to earlier hours', Number((await state()).v.slice(0, 2)) < Number(s5.v.slice(0, 2)), (await state()).v);
+        check('Pixel: the status was not cycled by any of the drags', await pg.$eval('#status-dot .status-indicator', (d) => d.classList.contains('later')));
+        check('Pixel: no console errors', errs.length === 0, errs.join(' | '));
         await c.close();
     }
 
