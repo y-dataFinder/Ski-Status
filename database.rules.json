@@ -1,0 +1,60 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+
+    "statuses": {
+      ".read": true,
+      "$uid": {
+        ".write": "auth != null && auth.uid === $uid",
+        ".validate": "newData.hasChildren(['name', 'status', 'backcountry', 'date', 'updatedAt'])",
+        "name": {
+          ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 20 && newData.val() === newData.parent().parent().parent().child('profiles').child($uid).child('name').val()"
+        },
+        "status": {
+          ".validate": "newData.isString() && newData.val().matches(/^(skiing|working|later)$/)"
+        },
+        "laterTime": {
+          ".validate": "newData.parent().child('status').val() === 'later' && newData.isString() && newData.val().matches(/^([01][0-9]|2[0-3]):[0-5][0-9]$/)"
+        },
+        "backcountry": {
+          ".validate": "newData.isBoolean()"
+        },
+        "date": {
+          ".validate": "newData.isString() && newData.val().matches(/^\\d{4}-\\d{2}-\\d{2}$/)"
+        },
+        "updatedAt": {
+          ".validate": "newData.val() === now"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
+
+    "names": {
+      ".read": true,
+      "$key": {
+        ".write": "auth != null && ((!data.exists() && newData.val() === auth.uid) || (data.val() === auth.uid && !newData.exists()))",
+        ".validate": "newData.isString() && $key.length >= 1 && $key.length <= 20 && newData.parent().parent().child('profiles').child(auth.uid).child('nameKey').val() === $key"
+      }
+    },
+
+    "profiles": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid",
+        ".validate": "newData.hasChildren(['name', 'nameKey']) && newData.parent().parent().child('names').child(newData.child('nameKey').val()).val() === $uid",
+        "name": {
+          ".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9 .'-]{1,20}$/)"
+        },
+        "nameKey": {
+          ".validate": "newData.isString() && newData.val() === newData.parent().child('name').val().toLowerCase().replace('.', ',')"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    }
+  }
+}

@@ -14,3 +14,14 @@ npm-debug.log*
 
 # Optional: Firebase config with real credentials
 # firebase-config.js
+
+# Local test tooling and output (never committed)
+node_modules/
+package.json
+package-lock.json
+screenshots/
+qc/shots/
+.firebase/
+firebase-debug.log
+database-debug.log
+ui-debug.log
