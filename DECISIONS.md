@@ -39,3 +39,7 @@
 2026-12-10 | BEN | notifications | No push notifications for now | Ben's call | DECISIONS.md
 2026-12-10 | BEN | skiing-later | Wheels play a short nudge-and-spring-back hint the first few times they open | shows people the wheels scroll | app.js
 2026-12-10 | BEN | release | Push wheels + install flow + seamless round live without screenshot sign-off; Ben tests on his own phone first, then a friend | only Ben uses it so far; real phone beats screenshots | DECISIONS.md
+2026-12-10 | BEN | status input | Remove big status buttons; tap your own dot to cycle Skiing→Later→Working (replaces one-tap button row) | buttons too big, always taking space | app.js
+2026-12-10 | BEN | skiing-later | Time scrolls in line on your own row (swipe the flap digits); no separate wheel window (replaces wheel overlay) | fewer screens | app.js
+2026-12-10 | BEN | phone test | Reinstall on Android kept him signed in | never-logged-out works on a real device | app.js
+2026-12-10 | CLAUDE | onboarding | Cut to: one install card (iPhone animation of the 3 taps), no step counter, Google sign-in, prefilled name confirm, then board; no first-status card; signed-in users skip straight to board (replaces 6-card iPhone flow) | Ben: 6 steps felt like a lot and '1 of 4' made no sense across browser→app | app.js
