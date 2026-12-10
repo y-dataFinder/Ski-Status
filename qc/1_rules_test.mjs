@@ -107,6 +107,41 @@ check('missing field (no date) denied', denied(await db('PUT', `statuses/${a.uid
 check('client-chosen updatedAt denied', denied(await db('PUT', `statuses/${a.uid}`, status('Ben', { updatedAt: 12345 }), a.token)));
 check('A can delete own status', ok(await db('DELETE', `statuses/${a.uid}`, undefined, a.token)));
 
+// ---- attacks found in review (A = "Ben" with no status, B = "Marko")
+const rename = (u, oldKey, name, extra = {}) => {
+    const key = name.toLowerCase().replace(/\./g, ',');
+    return db('PATCH', '', { [`names/${oldKey}`]: null, [`names/${key}`]: u.uid, [`profiles/${u.uid}`]: { name, nameKey: key }, ...extra }, u.token);
+};
+// 1. freeing a name that is still in use
+check('cannot delete own name while profile still points at it', denied(await db('DELETE', 'names/ben', undefined, a.token)));
+// 2. holding more than one name
+check('cannot take a second name without releasing the first', denied(await db('PATCH', '', { 'names/ben2': a.uid, [`profiles/${a.uid}`]: { name: 'Ben2', nameKey: 'ben2' } }, a.token)));
+check('still exactly one name held by A', JSON.stringify(Object.entries((await db('GET', 'names')).json).filter(([, v]) => v === a.uid).map(([k]) => k)) === '["ben"]');
+// 5. sloppy names
+for (const bad of ['Bob ', ' Bob', '   ', '...', "-'", 'Bo  b']) {
+    check(`name "${bad}" denied`, denied(await rename(b, 'marko', bad)));
+}
+check('empty name denied', denied(await db('PUT', `profiles/${b.uid}`, { name: '', nameKey: '' }, b.token)));
+check('B is still "Marko" after the bad renames', (await db('GET', `profiles/${b.uid}/name`, undefined, b.token)).json === 'Marko' && (await db('GET', 'names/marko')).json === b.uid);
+check('writing profile name alone (key no longer matches) denied', denied(await db('PUT', `profiles/${a.uid}/name`, 'Zed', a.token)));
+check('writing profile nameKey alone denied', denied(await db('PUT', `profiles/${a.uid}/nameKey`, 'marko', a.token)));
+check('case-only rename ben -> BEN ok (same key)', ok(await db('PUT', `profiles/${a.uid}`, { name: 'BEN', nameKey: 'ben' }, a.token)));
+check('and back to Ben', ok(await db('PUT', `profiles/${a.uid}`, { name: 'Ben', nameKey: 'ben' }, a.token)));
+// 3. status left showing a name that has been given up
+check('A posts a status as Ben', ok(await db('PUT', `statuses/${a.uid}`, status('Ben', { status: 'later', laterTime: '13:30' }), a.token)));
+check('rename that leaves the status under the old name denied', denied(await rename(a, 'ben', 'Bob')));
+check('case-only rename that leaves the status under the old spelling denied', denied(await db('PUT', `profiles/${a.uid}`, { name: 'BEN', nameKey: 'ben' }, a.token)));
+check('changing only the status name denied', denied(await db('PUT', `statuses/${a.uid}/name`, 'Marko', a.token)));
+check('rename that carries the status name along ok', ok(await rename(a, 'ben', 'Bob', { [`statuses/${a.uid}/name`]: 'Bob' })));
+check('"ben" is free again and B could not be shadowed: status says Bob', (await db('GET', 'names/ben')).json === null && (await db('GET', `statuses/${a.uid}/name`)).json === 'Bob');
+check('flipping status to skiing while laterTime remains denied', denied(await db('PUT', `statuses/${a.uid}/status`, 'skiing', a.token)));
+// 4. profile delete must not orphan the name or the status
+check('profile delete that keeps the name reserved denied', denied(await db('DELETE', `profiles/${a.uid}`, undefined, a.token)));
+check('profile + name delete that leaves a status behind denied', denied(await db('PATCH', '', { 'names/bob': null, [`profiles/${a.uid}`]: null }, a.token)));
+check('full account wipe (status, name, profile together) ok', ok(await db('PATCH', '', { 'names/bob': null, [`profiles/${a.uid}`]: null, [`statuses/${a.uid}`]: null }, a.token)));
+check('nothing of A left behind', !Object.values((await db('GET', 'names')).json || {}).includes(a.uid) && (await db('GET', `statuses/${a.uid}`)).json === null);
+check('A can start again as "Ben"', ok(await claim(a, 'Ben')));
+
 // ---- everything else locked
 check('signed-in cannot write old /users', denied(await db('PUT', 'users/Ben', { status: 'free', token: 'x' }, a.token)));
 check('signed-in cannot write /metadata', denied(await db('PUT', 'metadata/lastResetDate', 'x', a.token)));

@@ -2,20 +2,19 @@
   "rules": {
     ".read": false,
     ".write": false,
-
     "statuses": {
       ".read": true,
       "$uid": {
         ".write": "auth != null && auth.uid === $uid",
-        ".validate": "newData.hasChildren(['name', 'status', 'backcountry', 'date', 'updatedAt'])",
+        ".validate": "newData.hasChildren(['name', 'status', 'backcountry', 'date', 'updatedAt']) && (!newData.child('laterTime').exists() || newData.child('status').val() === 'later') && newData.child('name').val() === newData.parent().parent().child('profiles').child($uid).child('name').val()",
         "name": {
-          ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 20 && newData.val() === newData.parent().parent().parent().child('profiles').child($uid).child('name').val()"
+          ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 20"
         },
         "status": {
           ".validate": "newData.isString() && newData.val().matches(/^(skiing|working|later)$/)"
         },
         "laterTime": {
-          ".validate": "newData.parent().child('status').val() === 'later' && newData.isString() && newData.val().matches(/^([01][0-9]|2[0-3]):[0-5][0-9]$/)"
+          ".validate": "newData.isString() && newData.val().matches(/^([01][0-9]|2[0-3]):[0-5][0-9]$/)"
         },
         "backcountry": {
           ".validate": "newData.isBoolean()"
@@ -31,25 +30,23 @@
         }
       }
     },
-
     "names": {
       ".read": true,
       "$key": {
-        ".write": "auth != null && ((!data.exists() && newData.val() === auth.uid) || (data.val() === auth.uid && !newData.exists()))",
+        ".write": "auth != null && ((!data.exists() && newData.val() === auth.uid) || (data.val() === auth.uid && !newData.exists() && newData.parent().parent().child('profiles').child(auth.uid).child('nameKey').val() !== $key))",
         ".validate": "newData.isString() && $key.length >= 1 && $key.length <= 20 && newData.parent().parent().child('profiles').child(auth.uid).child('nameKey').val() === $key"
       }
     },
-
     "profiles": {
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
-        ".write": "auth != null && auth.uid === $uid",
-        ".validate": "newData.hasChildren(['name', 'nameKey']) && newData.parent().parent().child('names').child(newData.child('nameKey').val()).val() === $uid",
+        ".write": "auth != null && auth.uid === $uid && (!data.exists() || data.child('nameKey').val() === newData.child('nameKey').val() || newData.parent().parent().child('names').child(data.child('nameKey').val()).val() !== $uid) && (newData.exists() || !newData.parent().parent().child('statuses').child($uid).exists())",
+        ".validate": "newData.hasChildren(['name', 'nameKey']) && newData.child('nameKey').val() === newData.child('name').val().toLowerCase().replace('.', ',') && newData.parent().parent().child('names').child(newData.child('nameKey').val()).val() === $uid && (!newData.parent().parent().child('statuses').child($uid).exists() || newData.parent().parent().child('statuses').child($uid).child('name').val() === newData.child('name').val())",
         "name": {
-          ".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9 .'-]{1,20}$/)"
+          ".validate": "newData.isString() && newData.val().length <= 20 && newData.val().matches(/^[A-Za-z0-9.'-]+( [A-Za-z0-9.'-]+)*$/) && newData.val().matches(/[A-Za-z0-9]/)"
         },
         "nameKey": {
-          ".validate": "newData.isString() && newData.val() === newData.parent().child('name').val().toLowerCase().replace('.', ',')"
+          ".validate": "newData.isString()"
         },
         "$other": {
           ".validate": false
