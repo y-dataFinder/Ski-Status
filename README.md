@@ -15,16 +15,23 @@ is heading up later (and when).
 - **Static files only.** `index.html`, `styles.css`, `app.js`. No build step, no npm
   framework. The Firebase modular SDK (v12) is imported as ES modules straight from
   Google's CDN (`https://www.gstatic.com/firebasejs/...`).
-- **Sign-in (Firebase Auth).** Google popup, or an email magic link. Anyone with the link
-  to the site can read the board; posting needs a sign-in. Sessions persist on the device.
+- **Sign-in (Firebase Auth).** Google only, through a popup. Anyone with the link to the
+  site can read the board; posting needs a sign-in. Sessions persist on the device.
+  Inside in-app browsers (a link opened in Instagram, etc.) Google refuses to sign in,
+  so the app says "Open in Safari or Chrome to sign in with Google".
 - **Board name.** Asked for on first sign-in: 1-20 characters, letters / numbers / space /
-  `. - '`. Unique regardless of case. Can be changed later (footer, "Change name").
+  `. - '`, single spaces between words. Unique regardless of case, one name per person.
+  Can be changed later (footer, "Change name").
 - **Statuses.** Skiing, Working, or Skiing Later with an optional 24-hour target time
   (06:00-18:45 in 15-minute steps), plus a Backcountry Gear flag. Your own row is pinned
-  at the top; one tap opens the picker.
+  at the top; one tap opens the picker. On the board a timed row reads `LATER 13:30`;
+  Skiing Later with no time shows nothing on the right; Skiing and Working show how
+  long ago they were set.
 - **No daily wipe.** Every status is stamped with the date in Jackson
   (`America/Denver`). The board shows only statuses stamped with today's date, so
-  yesterday's entries simply stop appearing. Nothing has to run on a schedule.
+  yesterday's entries simply stop appearing. Nothing has to run on a schedule. The date
+  comes from Firebase's server clock (device clock + `.info/serverTimeOffset`), so a
+  phone with the wrong date or time still posts into, and shows, the right day.
 - **Installable (PWA).** `manifest.webmanifest` + `sw.js`. Android Chrome gets an
   "Install" link in the footer; iPhone Safari gets a one-time "Share -> Add to Home
   Screen" hint.
@@ -34,7 +41,7 @@ is heading up later (and when).
 | Path | Value | Who can read | Who can write |
 |---|---|---|---|
 | `/statuses/{uid}` | `{ name, status, laterTime?, backcountry, date, updatedAt }` | anyone | that user only |
-| `/names/{nameKey}` | `uid` of the owner | anyone | create: as yourself, if free. delete: owner |
+| `/names/{nameKey}` | `uid` of the owner | anyone | create: as yourself, if free. delete: owner, once their profile no longer uses it |
 | `/profiles/{uid}` | `{ name, nameKey }` | that user only | that user only |
 
 - `status` is `"skiing"`, `"working"` or `"later"`. `laterTime` is `"HH:MM"` (24h) and
@@ -44,6 +51,16 @@ is heading up later (and when).
   cannot contain `.`). Reserving `/names/{nameKey}` is what makes names unique. The
   reservation and the profile are written in one multi-path update, so they succeed or
   fail together.
+- The rules keep the three nodes consistent with each other, so the board can never
+  show two people under one name:
+  - a profile must point at a name that its owner holds, and changing or deleting the
+    profile must release the old name in the same write (one name per person);
+  - a name cannot be released while the owner's profile still uses it;
+  - a status must carry the owner's current profile name, and a rename must update the
+    status in the same write;
+  - a profile cannot be deleted while its status still exists.
+  As a second line of defence the app also hides any row whose uid does not hold the
+  name it shows.
 - The rules are in `database.rules.json`. Everything not listed above is denied,
   including the old `/users` and `/metadata` nodes from the previous version.
 
@@ -94,8 +111,9 @@ site.
 Both scripts run only against the emulators and reset the emulator data when they start.
 
 ```bash
-node qc/1_rules_test.mjs                 # 55 rules checks, no dependencies
-node qc/2_ui_test.js [screenshot-dir]    # 91 browser checks, needs the playwright package
+node qc/1_rules_test.mjs                 # 82 rules checks, no dependencies
+node qc/2_ui_test.js [screenshot-dir]    # 98 browser checks, needs the playwright package
+                                         # and its full Chromium (npx playwright install chromium)
 ```
 
 What they cover:
@@ -103,33 +121,44 @@ What they cover:
 - **Rules:** public read of `/statuses` and `/names`; profiles private; own-status write
   allowed; writing or deleting someone else's status denied; bad `laterTime`, unknown
   status, bad date, extra fields, missing fields, client-chosen `updatedAt` all denied;
-  name uniqueness (case-insensitive), no posting under someone else's name; old `/users`
-  and `/metadata` locked.
+  name uniqueness (case-insensitive), no posting under someone else's name; cannot free
+  a name still in use, hold two names, leave a status under a released name, or orphan
+  a name by deleting the profile; sloppy names (`"Bob "`, `"   "`, `"..."`) denied; old
+  `/users` and `/metadata` locked.
 - **Browser:** signed-out load with no console errors; 390x844 phone layout with no
   horizontal overflow; tap targets >= 44px; inputs >= 16px; manifest, icons and service
-  worker; email-link sign-in (same device, other device, wrong email, used link); Google
-  popup sign-in (emulator's stand-in Google page); board name validation and uniqueness;
-  24-hour picker defaults, steps, wrap and clamps; statuses dated yesterday hidden; date
-  rollover at midnight in Jackson; a viewer in Tokyo still sees Jackson's "today".
+  worker; Google popup sign-in (the emulator's stand-in Google page); in-app browser
+  message; board name validation and uniqueness; 24-hour picker defaults, steps, wrap
+  and clamps; blank right side for untimed Skiing Later; statuses dated yesterday
+  hidden; a row that does not hold its name hidden; date rollover at midnight in
+  Jackson; a viewer in Tokyo, and a phone whose clock is two days fast, still get
+  Jackson's real "today"; unreadable profile shows an error with retry.
 
-Not covered by automation: a real iPhone or Android device, real Google sign-in, and
-real email delivery. See SETUP.md for the manual check after cutover.
+Not covered by automation: a real iPhone or Android device and real Google sign-in.
+See SETUP.md for the manual check after cutover.
 
 ## Assumptions
 
-1. **"Today" is Jackson's date.** Uses `Intl.DateTimeFormat` with `America/Denver`, not
-   the viewer's clock, so a friend travelling sees the same board as everyone else.
+1. **"Today" is Jackson's date.** Uses `Intl.DateTimeFormat` with `America/Denver` and
+   the server's clock, not the viewer's, so a friend travelling (or with a wrong phone
+   clock) sees the same board as everyone else.
 2. **The board is public to read.** Anyone with the link can see names and statuses.
    Only names and statuses are public; email addresses never leave Firebase Auth.
 3. **Anyone can join.** There is no invite list. The rules stop people editing each
    other's rows, not strangers adding their own.
-4. **Names are ASCII.** Letters A-Z, digits, space, `. - '`. Keeps the uniqueness key
-   simple and predictable.
+4. **Names are ASCII.** Letters A-Z, digits, single spaces, `. - '`, with at least one
+   letter or digit. Keeps the uniqueness key simple and predictable.
 5. **"Skiing Later" never flips to "Skiing" on its own.** The time is a plan, not a fact.
 6. **Old data is abandoned, not migrated.** Everyone picks a name again after signing in.
    The old `/users` node stays in the database, unreadable, until it is deleted by hand.
-7. **The date on a status is set by the poster's browser** (as Jackson's date). The rules
-   check its format, not that it is really today.
+7. **The date on a status is computed in the poster's browser** from the server clock.
+   The rules check its format, not that it is really today, so someone editing the
+   page's code could post under another date. The worst outcome is their own row
+   showing on the wrong day.
+8. **Google is the only way in.** Email-link sign-in was built and then dropped for
+   now. For reference if it comes back: Firebase's free plan allows 5 link emails a
+   day for the whole project (https://firebase.google.com/docs/auth/limits, checked
+   2026-12-10).
 
 ## Customising
 

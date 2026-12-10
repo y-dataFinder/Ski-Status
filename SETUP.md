@@ -2,10 +2,10 @@
 
 Project: **split-flapski** at https://console.firebase.google.com/
 
-Do steps 1-4 first, then publish the new site (merge `revamp-2026` into `main` and push).
-**Order matters:** step 4 locks the old `/users` data, so the *old* live site stops
+Do steps 1-3 first, then publish the new site (merge `revamp-2026` into `main` and push).
+**Order matters:** step 3 locks the old `/users` data, so the *old* live site stops
 working the moment the new rules are published, and the *new* site cannot load the board
-until they are. Do step 4 and the push within a few minutes of each other.
+until they are. Do step 3 and the push within a few minutes of each other.
 
 ## 1. Turn on Google sign-in
 
@@ -18,17 +18,10 @@ until they are. Do step 4 and the push within a few minutes of each other.
 6. **Support email for project**: pick your address.
 7. **Save**.
 
-## 2. Turn on email link sign-in
+Google is the only sign-in method the app uses. If **Email/Password** is already
+enabled in this list, it can stay that way; nothing in the app uses it.
 
-1. Still on **Authentication -> Sign-in method**.
-2. **Add new provider** -> **Email/Password**.
-3. Switch **Email/Password** -> **Enable** on. (Required; the link option lives under it.)
-4. Switch **Email link (passwordless sign-in)** -> **Enable** on.
-5. **Save**.
-
-Nobody gets a password: the app only ever uses the link.
-
-## 3. Authorise the GitHub Pages domain
+## 2. Authorise the GitHub Pages domain
 
 1. **Authentication -> Settings** tab.
 2. **Authorized domains**.
@@ -36,7 +29,7 @@ Nobody gets a password: the app only ever uses the link.
 
 `localhost` and `split-flapski.firebaseapp.com` should already be listed; leave them.
 
-## 4. Publish the database rules
+## 3. Publish the database rules
 
 1. Left menu: **Build -> Realtime Database**.
 2. **Rules** tab.
@@ -44,35 +37,25 @@ Nobody gets a password: the app only ever uses the link.
 4. Paste the full contents of `database.rules.json`.
 5. **Publish**.
 
-## 5. Check it worked (after the push)
+## 4. Check it worked (after the push)
 
 On the live site, on your phone:
 
 1. The board loads and says "No one has posted today." (not "Can't load the board").
 2. **SIGN IN TO POST** -> **Continue with Google** -> pick a board name -> set a status.
-3. Sign out, then sign in again with **Email me a sign-in link** using a different
-   address. Open the link on the same phone.
+3. Sign out, then sign in again: your name and status are still there.
 4. Android Chrome: **Install** in the footer. iPhone Safari: Share -> Add to Home Screen.
 
 ## Things to know
 
-- **Email link limit: 5 per day on the free (Spark) plan**, for the whole project, per
-  Firebase's Authentication limits page (https://firebase.google.com/docs/auth/limits,
-  checked 2026-12-10; Blaze plan: 25,000/day). The sixth person to ask for a link in one
-  day gets "Today's email-link limit is used up". Google sign-in has no such limit, so it
-  is the main route and the email link is the fallback. Sessions persist, so each person
-  normally needs one link per device, once.
-- **Link emails may land in spam.** They come from
-  `noreply@split-flapski.firebaseapp.com`. The subject and sender name can be edited under
-  **Authentication -> Templates**.
 - **iPhone home-screen app.** On iOS, an app added to the home screen keeps its own
-  storage, separate from Safari. An email link opens in Safari, so it signs in Safari,
-  not the home-screen app. Inside the home-screen app, use **Continue with Google**.
-  (Not yet checked on a real iPhone.)
+  storage, separate from Safari, so signing in in Safari does not sign in the home-screen
+  app. Sign in again inside it with **Continue with Google**. (Not yet checked on a real
+  iPhone; if the Google popup will not open there, that needs a look.)
 - **Links opened inside Instagram / Facebook etc.** Google refuses to sign in inside
-  those in-app browsers. The app says so and points to the email link or Safari/Chrome.
+  those in-app browsers. The app says "Open in Safari or Chrome to sign in with Google".
 - **Old data.** The previous version's `/users` and `/metadata` nodes are still in the
   database, locked by the new rules. They can be deleted by hand under
   **Realtime Database -> Data** whenever you like; nothing reads them.
 - **The `apiKey` in `app.js` is not a secret.** Firebase web keys identify the project;
-  access is controlled by the rules in step 4 and the domain list in step 3.
+  access is controlled by the rules in step 3 and the domain list in step 2.
