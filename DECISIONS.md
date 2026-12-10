@@ -43,3 +43,4 @@
 2026-12-10 | BEN | skiing-later | Time scrolls in line on your own row (swipe the flap digits); no separate wheel window (replaces wheel overlay) | fewer screens | app.js
 2026-12-10 | BEN | phone test | Reinstall on Android kept him signed in | never-logged-out works on a real device | app.js
 2026-12-10 | CLAUDE | onboarding | Cut to: one install card (iPhone animation of the 3 taps), no step counter, Google sign-in, prefilled name confirm, then board; no first-status card; signed-in users skip straight to board (replaces 6-card iPhone flow) | Ben: 6 steps felt like a lot and '1 of 4' made no sense across browser→app | app.js
+2026-12-10 | CLAUDE | onboarding | Shipped simplified flow (cbded6f): one iPhone install card with looping drawing, no counters, signed-in users straight to board, prefilled name; kept a 'Now open SKISTATUS' follow-up after I did it | tab needs something to say after the tap | app.js
