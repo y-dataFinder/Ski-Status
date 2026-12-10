@@ -469,8 +469,8 @@ function openStatusSheet() {
     } else {
         ({ hour: tpHour, minute: tpMinute } = defaultLaterTime());
     }
-    // Time is optional but filled in by default.
-    noTimeCheckbox.checked = Boolean(current && current.status === 'later' && !existing);
+    // Time is optional and off by default; tapping an arrow turns it on.
+    noTimeCheckbox.checked = !existing;
     renderTimePicker();
     selectStatus(current ? current.status : null);
     openSheet($('status-modal'));
@@ -481,6 +481,7 @@ statusBtns.forEach((btn) => btn.addEventListener('click', () => selectStatus(btn
 timePicker.addEventListener('click', (e) => {
     const btn = e.target.closest('.tp-btn');
     if (!btn) return;
+    noTimeCheckbox.checked = false;
     const hours = HOUR_MAX - HOUR_MIN + 1;
     switch (btn.dataset.step) {
         case 'hour-up': tpHour = HOUR_MIN + (tpHour - HOUR_MIN + 1) % hours; break;

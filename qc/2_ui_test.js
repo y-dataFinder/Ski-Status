@@ -230,7 +230,9 @@ async function googleSignIn(page) {
     check('Skiing Later reveals the picker', await page.$eval('#later-picker', (e) => !e.hidden));
     const tp = () => page.$eval('#time-picker', (e) => e.dataset.value);
     check('default = next quarter hour in Jackson (12:07 -> 12:15)', (await tp()) === '12:15', await tp());
+    check('No set time is checked by default', await page.isChecked('#no-time-checkbox'));
     await page.click('[data-step=hour-up]');
+    check('tapping an arrow turns the time on', !(await page.isChecked('#no-time-checkbox')));
     await page.click('[data-step=minute-up]');
     check('steppers: hour up, minute up -> 13:30', (await tp()) === '13:30', await tp());
     for (let i = 0; i < 6; i++) await page.click('[data-step=hour-up]');
