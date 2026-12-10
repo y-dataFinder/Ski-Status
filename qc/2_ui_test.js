@@ -10,6 +10,7 @@
 // setClock(); loading a page on a fake clock is itself one of the tests (section 8).
 const { chromium } = require('playwright');
 const fs = require('fs');
+const http = require('http');
 const path = require('path');
 
 const PROJECT = 'demo-skistatus';
@@ -76,9 +77,26 @@ const skipIntro = (context) => context.addInitScript(() => {
 });
 
 // Google sign-in through the auth emulator's stand-in account page.
-async function googleSignIn(page, button = '#google-btn') {
+async function googleSignIn(page, button = '#google-btn', existingEmail = null) {
     const [popup] = await Promise.all([page.waitForEvent('popup', { timeout: 10000 }), page.click(button)]);
     await popup.waitForLoadState();
+    const relayReady = async () => {
+        const r = page.frames().find((f) => f.url().includes('/emulator/auth/iframe'));
+        if (!r) throw new Error('auth relay iframe missing');
+        await r.waitForFunction(() => typeof gapi !== 'undefined' && gapi.iframes && gapi.iframes.getContext, null, { timeout: 30000 });
+    };
+    if (existingEmail) {
+        // Pick an account that already exists (same person on another device).
+        await popup.waitForSelector(`text=${existingEmail}`, { timeout: 10000 });
+        await relayReady();
+        for (let attempt = 0; attempt < 6 && !popup.isClosed(); attempt++) {
+            await popup.waitForTimeout(500);
+            await popup.click(`text=${existingEmail}`, { timeout: 3000 }).catch(() => {});
+            await popup.waitForEvent('close', { timeout: 3000 }).catch(() => {});
+        }
+        if (!popup.isClosed()) throw new Error('emulator sign-in popup did not close (existing account)');
+        return;
+    }
     await popup.click('text=Add new account', { timeout: 10000 });
     await popup.click('#autogen-button', { timeout: 10000 });
     await popup.waitForFunction(() => document.querySelector('#email-input').value.includes('@'));
@@ -173,7 +191,7 @@ async function googleSignIn(page, button = '#google-btn') {
         return { scope: reg.scope, state: reg.active && reg.active.state, keys, cached: await (await caches.open(keys[0])).keys().then((k) => k.map((r) => r.url)) };
     });
     check('service worker registered with scope ./', sw.scope === 'http://localhost:8000/' && !!sw.state, JSON.stringify(sw.scope));
-    check('SW cached the app shell and nothing off-origin', sw.keys.length === 1 && sw.cached.length >= 9 && sw.cached.every((u) => u.startsWith('http://localhost:8000/')), sw.cached.join(' '));
+    check('SW cached the app shell, plus only the versioned Firebase SDK files from off-origin', sw.keys.length === 1 && sw.cached.length >= 10 && sw.cached.every((u) => u.startsWith('http://localhost:8000/') || u.startsWith('https://www.gstatic.com/firebasejs/12.19.0/firebase-')), sw.cached.join(' '));
 
     check('tap targets >= 44px (signed out)', (await smallTapTargets(page)).length === 0, (await smallTapTargets(page)).join('; '));
     await shot(page, '1_signed_out_390x844.png');
@@ -220,24 +238,112 @@ async function googleSignIn(page, button = '#google-btn') {
     check('name tidied ("  Ben   M. " -> "Ben M.") and reserved under lowercased key', (await dbGet('names/ben m,')) === uid);
     check('profile written', JSON.stringify(await dbGet(`profiles/${uid}`)) === JSON.stringify({ name: 'Ben M.', nameKey: 'ben m,' }));
     await page.waitForFunction(() => document.querySelector('#me-card .user-name'));
-    check('own row pinned at top with TAP TO SET', (await page.textContent('#me-card')).replace(/\s+/g, ' ').trim() === 'Ben M.TAP TO SET');
+    check('own row pinned at top, NOT SET, with the three status buttons right under it', (await page.textContent('#me-card')).replace(/\s+/g, ' ').trim() === 'Ben M.NOT SET'
+        && (await page.$$eval('#me-controls .status-btn', (b) => b.filter((x) => x.getClientRects().length).map((x) => x.textContent.trim()).join())) === 'Skiing,Working,Later');
+    check('the name sheet was shown exactly once, at first sign-in', await page.$eval('#name-modal', (m) => !m.classList.contains('active')));
     check('own row is the first thing above the board', await page.evaluate(() =>
         document.getElementById('me-card').getBoundingClientRect().bottom <= document.querySelector('.column .user-card').getBoundingClientRect().top));
 
     // =====================================================================
-    // 4. Status sheet + 24h picker (clock moved to 12:07 in Jackson)
+    // 4. One-tap status, backcountry toggle, ghost time, wheels (12:07 in Jackson)
     // =====================================================================
     await setClock(page, NOON07);
-    await page.click('#me-card');
-    await page.waitForSelector('#status-modal.active');
-    check('one tap on own row opens the picker', true);
+    const cdp = await ctx.newCDPSession(page);
+    const shot2x = async (name) => {
+        if (!SHOTS) return;
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+        await page.waitForTimeout(300);
+        await page.screenshot({ path: path.join(SHOTS, name) });
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+        await page.waitForTimeout(300);
+    };
+    const myStatus = () => dbGet(`statuses/${uid}`);
+    const dbSettles = async (test) => { for (let i = 0; i < 40; i++) { const v = await myStatus(); if (v && test(v)) return v; await page.waitForTimeout(100); } return myStatus(); };
+    const noSheet = () => page.$$eval('.modal', (m) => m.every((x) => !x.classList.contains('active')));
     check('no <input type=time> anywhere', (await page.$$('input[type=time]')).length === 0);
-    check('time picker hidden until Skiing Later is chosen', await page.$eval('#later-picker', (e) => e.hidden));
+    check('status buttons are big (>= 60px tall, three across)', await page.$$eval('#me-controls .status-btn', (b) => b.every((x) => x.getBoundingClientRect().height >= 60 && x.getBoundingClientRect().width >= 100)
+        && new Set(b.map((x) => Math.round(x.getBoundingClientRect().top))).size === 1));
+    check('wheels hidden, no ghost time, no backcountry toggle before a status is set', await page.$eval('#later-picker', (e) => e.hidden) && !(await page.$('#ghost-time')) && !(await page.$('#bc-toggle')));
+
+    await page.click('.status-btn[data-status=skiing]');
+    await page.waitForSelector('#me-card .status-indicator.skiing');
+    let st = await dbSettles((v) => v.status === 'skiing');
+    check('ONE tap on Skiing saves it (no sheet, no Save button)', st.status === 'skiing' && st.name === 'Ben M.' && st.date === today && st.backcountry === false
+        && typeof st.updatedAt === 'number' && Object.keys(st).length === 5 && await noSheet() && !(await page.$('#save-status-btn')), JSON.stringify(st));
+    check('the tapped button shows as selected', await page.$eval('.status-btn[data-status=skiing]', (b) => b.classList.contains('selected') && b.getAttribute('aria-pressed') === 'true'));
+    check('no ghost time on Skiing', !(await page.$('#ghost-time')));
+
+    // A. backcountry: a small toggle of its own on the row, off whenever a status is set
+    const bc = () => page.$eval('#bc-toggle', (b) => { const r = b.getBoundingClientRect(), g = document.querySelector('.quick-status').getBoundingClientRect(), n = document.querySelector('#me-card .user-name').getBoundingClientRect();
+        return { on: b.getAttribute('aria-pressed') === 'true', inRow: !!b.closest('#me-card'), awayFromButtons: r.bottom <= g.top, afterName: r.left >= n.right - 1, w: r.width, h: r.height,
+            small: parseFloat(getComputedStyle(b).fontSize) <= 16, ring: getComputedStyle(b.querySelector('.bc-ring')).borderTopColor }; });
+    let b0 = await bc();
+    check('backcountry toggle: small, on your own row beside the name, apart from the status buttons, off by default', !b0.on && b0.inRow && b0.awayFromButtons && b0.afterName && b0.small && b0.w >= 44 && b0.h >= 44, JSON.stringify(b0));
+    check('backcountry is not among the status buttons or a checkbox any more', !(await page.$('#backcountry-checkbox')) && (await page.$$('#me-controls .status-btn')).length === 3);
+    await page.click('#bc-toggle');
+    st = await dbSettles((v) => v.backcountry === true);
+    b0 = await bc();
+    check('tapping the toggle saves backcountry on (orange ring), status unchanged', st.backcountry === true && st.status === 'skiing' && b0.on && b0.ring === 'rgb(255, 153, 0)'
+        && await page.$eval('#me-card .status-indicator', (d) => d.classList.contains('backcountry')), JSON.stringify([st, b0]));
+    await page.click('.status-btn[data-status=working]');
+    st = await dbSettles((v) => v.status === 'working');
+    check('setting a status puts backcountry back to OFF (not remembered)', st.status === 'working' && st.backcountry === false && !(await bc()).on, JSON.stringify(st));
+    check('nothing about backcountry is kept on the device', await page.evaluate(() => Object.keys(localStorage).every((k) => !/backcountry|bc/i.test(k))));
+    check('no ghost time on Working', !(await page.$('#ghost-time')));
+
+    // B. Later: saved at once with no time; a faded "@ 12:15" is offered
     await page.click('.status-btn[data-status=later]');
-    check('Skiing Later reveals the picker', await page.$eval('#later-picker', (e) => !e.hidden));
+    await page.waitForSelector('#ghost-time');
+    st = await dbSettles((v) => v.status === 'later');
+    await page.waitForTimeout(300);
+    const ghost = await page.$eval('#ghost-time', (g) => ({ time: g.dataset.time, text: g.querySelector('.flap').getAttribute('aria-label'), opacity: Number(getComputedStyle(g).opacity),
+        h: g.getBoundingClientRect().height, w: g.getBoundingClientRect().width, afterLater: g.previousElementSibling.getAttribute('aria-label') }));
+    check('tapping Later saves "later" immediately with NO time', st.status === 'later' && !('laterTime' in st) && Object.keys(st).length === 5, JSON.stringify(st));
+    check('a faded "@ 12:15" appears next to LATER (next quarter hour in Jackson)', ghost.time === '12:15' && ghost.text === '@ 12:15' && ghost.opacity < 0.5 && ghost.afterLater === 'LATER', JSON.stringify(ghost));
+    check('ghost is a >= 44px tap target; wheels still closed', ghost.h >= 44 && ghost.w >= 44 && await page.$eval('#later-picker', (e) => e.hidden), JSON.stringify(ghost));
+    check('ghost never shows on other people\'s rows (Zoe is Later with no time)', (await page.$$('.column .ghost, .column .time-btn')).length === 0);
+    check('own row with ghost fits: no horizontal overflow', await page.evaluate(() => document.documentElement.scrollWidth <= 390));
+    await shot2x('16_ghost_time.png');
+    await page.waitForTimeout(600);
+    check('ghost ignored: still nothing saved beyond Later', !('laterTime' in (await myStatus())));
+    await page.click('#ghost-time');
+    await page.waitForSelector('#time-adjust');
+    st = await dbSettles((v) => v.laterTime === '12:15');
+    check('tapping the ghost accepts it: saved laterTime 12:15, shown solid as LATER 12:15', st.laterTime === '12:15' && st.status === 'later' && !(await page.$('#ghost-time'))
+        && await page.$eval('#time-adjust', (t) => getComputedStyle(t).opacity === '1' && t.querySelector('.flap').getAttribute('aria-label') === 'LATER 12:15'), JSON.stringify(st));
+    check('wheels do not open by themselves', await page.$eval('#later-picker', (e) => e.hidden));
+
+    // Tapping the accepted time opens the wheels; the first few times they nudge to show they scroll
+    await page.click('#time-adjust');
+    const hinting = () => page.$$eval('.wheel', (w) => w.map((x) => x.classList.contains('hint')));
+    const hintMoving = () => page.$eval('#wheel-hour .selected', (e) => getComputedStyle(e).animationName);
+    check('tapping the saved time opens the scroll wheels', await page.$eval('#later-picker', (e) => !e.hidden));
+    check('first open: both wheels play the scroll hint (600ms, minute wheel staggered)', (await hinting()).join() === 'true,true' && (await hintMoving()) === 'wheel-hint'
+        && await page.$eval('#wheel-hour .selected', (e) => getComputedStyle(e).animationDuration === '0.6s' && getComputedStyle(e).animationDelay === '0s')
+        && await page.$eval('#wheel-minute .selected', (e) => getComputedStyle(e).animationDelay === '0.12s'));
+    await page.waitForTimeout(1100);
     const tp = () => page.$eval('#time-picker', (e) => e.dataset.value);
-    check('default = next quarter hour in Jackson (12:07 -> 12:15)', (await tp()) === '12:15', await tp());
-    check('No set time is checked by default', await page.isChecked('#no-time-checkbox'));
+    st = await myStatus();
+    check('after the hint: it has stopped, value unchanged (12:15), nothing saved by it', (await hinting()).join() === 'false,false' && (await tp()) === '12:15' && st.laterTime === '12:15'
+        && await page.$eval('#wheel-hour', (w) => w.scrollTop === 6 * w.querySelector('.wheel-item').offsetHeight) && !(await page.isChecked('#no-time-checkbox')), JSON.stringify(st));
+    await page.click('#time-adjust');
+    check('tapping the time again closes the wheels', await page.$eval('#later-picker', (e) => e.hidden));
+    await page.click('#time-adjust');
+    check('second open: hint plays again', (await hinting()).join() === 'true,true');
+    { const b = await page.locator('#wheel-hour').boundingBox(); await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2); await page.mouse.wheel(0, 1); }
+    await page.waitForTimeout(50);
+    check('hint stops immediately when the wheel is touched/scrolled', (await hinting()).join() === 'false,false');
+    await page.waitForTimeout(700);
+    check('a 1px nudge snapped back: still 12:15', (await tp()) === '12:15' && (await myStatus()).laterTime === '12:15');
+    await page.click('#time-adjust'); await page.click('#time-adjust');
+    check('third open: hint plays', (await hinting()).join() === 'true,true');
+    await page.waitForTimeout(1000);
+    await page.click('#time-adjust'); await page.click('#time-adjust');
+    check('fourth open: no hint any more (count kept in localStorage)', (await hinting()).join() === 'false,false' && await page.evaluate(() => localStorage.getItem('skistatus.wheelHint') === '3'));
+    check('opened on the saved time with the time on', (await tp()) === '12:15' && !(await page.isChecked('#no-time-checkbox')));
+    await page.check('#no-time-checkbox');
+    st = await dbSettles((v) => !('laterTime' in v));
+    check('ticking No set time removes the saved time', !('laterTime' in st) && st.status === 'later', JSON.stringify(st));
 
     // ---- scroll wheels
     const wheelInfo = (id) => page.$eval(id, (w) => ({
@@ -269,7 +375,6 @@ async function googleSignIn(page, button = '#google-btn') {
     // Mouse wheel / trackpad: scroll by a number of rows.
     const spin = async (id, rows) => { const c = await centre(id); await page.mouse.move(c.x, c.y); await page.mouse.wheel(0, rows * hw.row); };
     // Finger drag on a touch screen (Chromium's synthetic touch scroll): positive rows = later values.
-    const cdp = await ctx.newCDPSession(page);
     const drag = async (id, rows) => { const c = await centre(id); await cdp.send('Input.synthesizeScrollGesture', { x: c.x, y: c.y, yDistance: -rows * hw.row, gestureSourceType: 'touch', speed: 300 }); };
 
     await spin('#wheel-hour', 1);
@@ -323,57 +428,49 @@ async function googleSignIn(page, button = '#google-btn') {
     await page.waitForTimeout(400);
     check('picker shows 24h digits as tiles (13:30)', (await tp()) === '13:30'
         && (await page.$eval('#wheel-hour .selected', (e) => e.textContent)) === '13' && (await page.$eval('#wheel-minute .selected', (e) => e.textContent)) === '30');
-    if (SHOTS) {
-        // 2x screenshot of the sheet for review
-        await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-        await page.waitForTimeout(300);
-        await page.screenshot({ path: path.join(SHOTS, '9_wheel_picker.png') });
-        await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-        await page.waitForTimeout(300);
-        check('wheels kept their place through the screenshot', (await wheelInfo('#wheel-hour')).scrollTop === 7 * hw.row && (await tp()) === '13:30');
-    }
-    check('tap targets >= 44px (status sheet)', (await smallTapTargets(page)).length === 0, (await smallTapTargets(page)).join('; '));
-    check('status sheet fits the 844px viewport', await page.$eval('#status-modal .modal-content', (el) => el.scrollHeight <= el.clientHeight + 1 && el.getBoundingClientRect().top >= 0));
-    await shot(page, '3_status_sheet_later_picker.png');
-    await page.check('#backcountry-checkbox');
-    await page.click('#save-status-btn');
-    await page.waitForSelector('#me-card .flap');
+    await page.waitForTimeout(500);
+    await shot2x('9_wheel_picker.png');
+    check('wheels kept their place through the screenshot', (await wheelInfo('#wheel-hour')).scrollTop === 7 * hw.row && (await tp()) === '13:30');
+    check('tap targets >= 44px (own row, status buttons, wheels open)', (await smallTapTargets(page)).length === 0, (await smallTapTargets(page)).join('; '));
+    check('own row + buttons + wheels fit the 844px viewport above the fold, no sideways scroll', await page.evaluate(() =>
+        document.getElementById('later-picker').getBoundingClientRect().bottom <= innerHeight && document.documentElement.scrollWidth <= innerWidth));
+    await shot(page, '3_wheels_inline.png');
+    st = await dbSettles((v) => v.laterTime === '13:30');
+    check('wheel changes save themselves once the wheel settles (13:30), right shape',
+        st && st.name === 'Ben M.' && st.status === 'later' && st.laterTime === '13:30' && st.backcountry === false
+        && st.date === today && typeof st.updatedAt === 'number' && Object.keys(st).length === 6, JSON.stringify(st));
     check('own row shows LATER 13:30', await page.$eval('#me-card .flap', (e) => e.getAttribute('aria-label') === 'LATER 13:30'));
-    await page.waitForTimeout(500);
-    const saved = await dbGet(`statuses/${uid}`);
-    check('saved status has the right shape',
-        saved && saved.name === 'Ben M.' && saved.status === 'later' && saved.laterTime === '13:30' && saved.backcountry === true
-        && saved.date === today && typeof saved.updatedAt === 'number' && Object.keys(saved).length === 6, JSON.stringify(saved));
+    await page.click('#bc-toggle');
+    st = await dbSettles((v) => v.backcountry === true);
+    check('backcountry toggle keeps the time (changing gear is not setting a status)', st.backcountry === true && st.laterTime === '13:30', JSON.stringify(st));
     check('own row is not duplicated in the board list', !(await boardNames(page)).includes('Ben M.'));
+    await page.click('#time-adjust');
     await shot(page, '4_signed_in_board.png');
+    await shot2x('15_one_tap_row.png');
 
-    // Reopen: values are prefilled; switch to "No set time"
-    await page.click('#me-card');
-    await page.waitForSelector('#status-modal.active');
-    check('reopening positions the wheels on the saved time, time on', (await page.$eval('#wheel-hour', (w) => w.scrollTop / w.querySelector('.wheel-item').offsetHeight)) === 7
-        && (await page.$eval('#wheel-minute', (w) => w.scrollTop / w.querySelector('.wheel-item').offsetHeight)) === 2 && !(await page.isChecked('#no-time-checkbox')));
-    check('reopening prefills later / 13:30 / backcountry', (await tp()) === '13:30'
-        && await page.$eval('.status-btn[data-status=later]', (e) => e.classList.contains('selected'))
-        && await page.isChecked('#backcountry-checkbox'));
+    // No set time, then the ghost is offered again by tapping Later
+    await page.click('#time-adjust');
     await page.check('#no-time-checkbox');
-    await page.click('#save-status-btn');
-    await page.waitForFunction(() => !document.querySelector('#me-card .flap'));
-    await page.waitForTimeout(500);
-    const noTime = await dbGet(`statuses/${uid}`);
-    check('time is optional: later saved with no laterTime', noTime.status === 'later' && !('laterTime' in noTime), JSON.stringify(noTime));
-    check('own row, Skiing Later with no time: right side blank', await page.$eval('#me-card', (c) =>
-        c.children.length === 2 && c.textContent === 'Ben M.' && c.querySelector('.status-indicator.later') !== null));
+    st = await dbSettles((v) => !('laterTime' in v));
+    check('time is optional: later saved with no laterTime (backcountry kept)', st.status === 'later' && !('laterTime' in st) && st.backcountry === true, JSON.stringify(st));
+    check('own row, Later with no time: no time and no ghost shown', !(await page.$('#me-card .flap')) && !(await page.$('#ghost-time')) && (await page.textContent('#me-card .user-name')) === 'Ben M.'
+        && await page.$eval('#me-card', (c) => c.querySelector('.status-indicator.later') !== null));
     await shot(page, '5_later_no_time_blank.png');
+    await page.click('.status-btn[data-status=later]');
+    await page.waitForSelector('#ghost-time');
+    check('tapping Later again (no time set) offers the ghost time again and closes the wheels', await page.$eval('#later-picker', (e) => e.hidden) && !('laterTime' in (await myStatus())));
+    // the suggestion follows Jackson's clock and stays inside 06:00-18:45
+    const ghostAt = async (hh, mm) => { await setClock(page, new Date(denverInstant(today, hh, mm).getTime() + 30000)); return page.$eval('#ghost-time', (g) => g.dataset.time); };
+    check('ghost clamps up to 06:00 (03:00 in Jackson)', (await ghostAt(3, 0)) === '06:00');
+    check('ghost clamps down to 18:45 (20:10 in Jackson)', (await ghostAt(20, 10)) === '18:45');
+    check('on the quarter hour the ghost is the next one (12:15 -> 12:30)', (await ghostAt(12, 15)) === '12:30', await ghostAt(12, 15));
+    await setClock(page, NOON07);
 
     // Skiing
-    await page.click('#me-card');
     await page.click('.status-btn[data-status=skiing]');
-    check('picker hides again for Skiing', await page.$eval('#later-picker', (e) => e.hidden));
-    await page.click('#save-status-btn');
     await page.waitForSelector('#me-card .status-indicator.skiing');
-    await page.waitForTimeout(500);
-    const skiing = await dbGet(`statuses/${uid}`);
-    check('switching to skiing drops laterTime', skiing.status === 'skiing' && !('laterTime' in skiing), JSON.stringify(skiing));
+    const skiing = await dbSettles((v) => v.status === 'skiing');
+    check('switching to skiing drops laterTime and backcountry, ghost gone', skiing.status === 'skiing' && !('laterTime' in skiing) && skiing.backcountry === false && !(await page.$('#ghost-time')), JSON.stringify(skiing));
     check('own Skiing row shows the "ago" text again', /^(Just now|\d+[mh] ago)$/.test(await page.textContent('#me-card .last-updated')));   // clock is faked here, so the exact age varies
 
     // =====================================================================
@@ -404,7 +501,10 @@ async function googleSignIn(page, button = '#google-btn') {
     // =====================================================================
     // 6. Change name (old key released, status name follows)
     // =====================================================================
-    await page.click('#change-name-btn');
+    const openChangeName = async () => { await page.click('#settings-btn'); await page.click('#change-name-btn'); };
+    check('footer has no Sign out / Change name any more, just a small "..." settings button', !(await page.isVisible('#sign-out-btn')) && !(await page.isVisible('#change-name-btn'))
+        && (await page.$$eval('#account-bar button', (b) => b.filter((x) => x.getClientRects().length).map((x) => x.id).join())) === 'settings-btn,how-install-btn');
+    await openChangeName();
     await page.waitForSelector('#name-modal.active');
     check('change-name sheet prefilled with current name', (await page.inputValue('#name-input')) === 'Ben M.');
     await page.fill('#name-input', 'Benny');
@@ -414,13 +514,13 @@ async function googleSignIn(page, button = '#google-btn') {
     check('new name key reserved', (await dbGet('names/benny')) === uid);
     check('today\'s status carries the new name', (await dbGet(`statuses/${uid}/name`)) === 'Benny');
     check('own row shows new name', (await page.textContent('#me-card .user-name')) === 'Benny');
-    await page.click('#change-name-btn');
+    await openChangeName();
     await page.fill('#name-input', 'BENNY');
     await page.click('#name-save-btn');
     await page.waitForSelector('#name-modal', { state: 'hidden' });
     await page.waitForTimeout(300);
     check('case-only rename works and status follows', (await dbGet(`statuses/${uid}/name`)) === 'BENNY' && (await dbGet('names/benny')) === uid);
-    await page.click('#change-name-btn');
+    await openChangeName();
     await page.fill('#name-input', 'Benny');
     await page.click('#name-save-btn');
     await page.waitForSelector('#name-modal', { state: 'hidden' });
@@ -437,42 +537,74 @@ async function googleSignIn(page, button = '#google-btn') {
     // Own profile unreadable (simulated by swapping the emulator's rules, then restoring them)
     await setRules(RULES.replace('"profiles": {', '"profiles_moved": {'));
     await page.reload();
+    await page.waitForSelector('#me-card .user-name');
+    await page.waitForTimeout(1500);
+    check('profile read denied, name known on this device: row and buttons stay, no error, no name prompt, no sign-in prompt',
+        (await page.textContent('#me-card .user-name')) === 'Benny' && await page.isVisible('.status-btn[data-status=skiing]') && await noSheet()
+        && !/PROFILE|SIGN IN/.test(await page.textContent('#me-card')));
+    await page.evaluate(() => localStorage.removeItem('skistatus.profile'));
+    await page.reload();
     await page.waitForFunction(() => document.getElementById('me-card') && /PROFILE/.test(document.getElementById('me-card').textContent));
-    check('profile read denied: says so instead of a blank space', (await page.textContent('#me-card')) === "CAN'T LOAD YOUR PROFILE - TAP TO RETRY"
+    check('profile read denied with nothing remembered: says so instead of a blank space', (await page.textContent('#me-card')) === "CAN'T LOAD YOUR PROFILE - TAP TO RETRY"
         && await page.$eval('#name-modal', (e) => !e.classList.contains('active')));
-    check('profile read denied: board still shown, sign out still available', (await boardNames(page)).includes('Marko') && await page.isVisible('#sign-out-btn'));
+    check('profile read denied: board still shown, still signed in', (await boardNames(page)).includes('Marko') && await page.isVisible('#settings-btn'));
     await shot(page, '6_profile_error.png');
     await setRules(RULES);
-    await page.click('#me-card');
-    await page.waitForSelector('#me-card .user-name');
-    check('tap to retry recovers once the profile is readable', (await page.textContent('#me-card .user-name')) === 'Benny');
+    await page.waitForSelector('#me-card .user-name', { timeout: 12000 });
+    check('recovers by itself (silent retry) once the profile is readable, no tap needed', (await page.textContent('#me-card .user-name')) === 'Benny');
     errors.length = 0;
+
+    // Wheel hint is skipped under prefers-reduced-motion
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.evaluate(() => localStorage.removeItem('skistatus.wheelHint'));
+    await page.reload();
+    await page.waitForSelector('#me-card .user-name');
+    await page.click('.status-btn[data-status=later]');
+    await page.click('#ghost-time');
+    await page.click('#time-adjust');
+    await page.waitForTimeout(100);
+    check('prefers-reduced-motion: wheels open with no hint animation', await page.$eval('#later-picker', (e) => !e.hidden)
+        && (await page.$$eval('.wheel', (w) => w.some((x) => x.classList.contains('hint')))) === false
+        && await page.$eval('#wheel-hour .selected', (e) => getComputedStyle(e).animationName === 'none') && await page.evaluate(() => localStorage.getItem('skistatus.wheelHint') === null));
+    await page.emulateMedia({ reducedMotion: null });
+    await page.waitForTimeout(600);
+    await page.evaluate(() => localStorage.removeItem('skistatus.board'));
+    await page.reload();
+    await page.waitForSelector('#me-card .user-name');
+    await page.waitForSelector('.column .user-card');
+    // the kept copy reappears once live data has arrived (the clock is moved only after that)
+    await page.waitForFunction(() => localStorage.getItem('skistatus.board') !== null);
+    check('after a reload a Later status keeps its saved time and shows no ghost', !!(await page.$('#time-adjust')) && !(await page.$('#ghost-time')));
 
     // Just after midnight in Jackson
     await setClock(page, denverInstant(tomorrow, 0, 0));
-    await page.waitForFunction(() => document.querySelectorAll('.column .user-card').length === 0);
-    check('Jackson date rollover: board empties without a reload', (await page.textContent('#board-message')) === 'No one has posted today.');
-    check('own row resets to TAP TO SET after rollover', (await page.textContent('#me-card')).includes('TAP TO SET'));
-    await page.click('#me-card');
-    await page.click('.status-btn[data-status=later]');
-    check('default time clamps up to 06:00 (00:00 in Jackson)', (await tp()) === '06:00', await tp());
-    await page.click('#cancel-btn');
-    await setClock(page, denverInstant(today, 20, 10));
-    await page.click('#me-card');
-    check('reopened sheet shows saved status (skiing), not stale picks', await page.$eval('.status-btn[data-status=skiing]', (e) => e.classList.contains('selected')));
-    await page.click('.status-btn[data-status=later]');
-    check('default time clamps down to 18:45 (20:10 in Jackson)', (await tp()) === '18:45', await tp());
-    await page.click('#cancel-btn');
-    await setClock(page, denverInstant(today, 12, 15));
-    await page.click('#me-card');
-    await page.click('.status-btn[data-status=later]');
-    check('on the quarter hour, default is the next one (12:15 -> 12:30)', (await tp()) === '12:30', await tp());
-    await page.click('#cancel-btn');
+    await page.waitForFunction(() => document.querySelectorAll('.column .user-card').length === 0 && document.getElementById('board-message').textContent !== 'Loading...', null, { timeout: 10000 }).catch(() => {});
+    check('Jackson date rollover: board empties without a reload', (await page.textContent('#board-message')) === 'No one has posted today.', await page.textContent('#board-message') + '|' + await page.textContent('#me-card'));
+    check('own row resets to NOT SET after rollover, no button selected, no ghost', (await page.textContent('#me-card')).includes('NOT SET')
+        && (await page.$$('.status-btn.selected')).length === 0 && !(await page.$('#ghost-time')) && !(await page.$('#time-adjust')));
+    await setClock(page, new Date());
 
-    // Sign out
+    // Sign out: only through settings, and only after a confirmation
+    const appSource = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+    const signOutCalls = appSource.split('\n').filter((line) => /signOut\(/.test(line));
+    check('app code calls signOut in exactly one place: the confirm button', signOutCalls.length === 1 && signOutCalls[0].includes("$('sign-out-confirm-btn')"), signOutCalls.join(' | '));
+    check('app code never deletes the account or changes persistence away from local', !/deleteUser|browserSessionPersistence|inMemoryPersistence/.test(appSource) && /setPersistence\(auth, browserLocalPersistence\)/.test(appSource));
+    await page.click('#settings-btn');
+    await page.waitForSelector('#settings-modal.active');
+    await page.waitForTimeout(400);
+    check('settings sheet: Change name and Sign out, tap targets >= 44px', await page.isVisible('#change-name-btn') && await page.isVisible('#sign-out-btn') && (await smallTapTargets(page)).length === 0, (await smallTapTargets(page)).join('; '));
     await page.click('#sign-out-btn');
+    check('Sign out asks first; nothing happens yet', await page.isVisible('#sign-out-confirm-btn') && !(await page.isVisible('#sign-out-btn')) && (await page.textContent('#me-card .user-name')) === 'Benny');
+    await page.click('#sign-out-cancel-btn');
+    await page.click('#settings-close-btn');
+    await page.waitForTimeout(300);
+    check('"Stay signed in" keeps the session', (await page.textContent('#me-card .user-name')) === 'Benny' && await page.evaluate(() => Object.keys(localStorage).some((k) => k.startsWith('firebase:authUser:'))));
+    const bennyEmail = await page.evaluate(() => JSON.parse(localStorage.getItem(Object.keys(localStorage).find((k) => k.startsWith('firebase:authUser:')))).email);
+    await page.click('#settings-btn');
+    await page.click('#sign-out-btn');
+    await page.click('#sign-out-confirm-btn');
     await page.waitForFunction(() => document.getElementById('me-card') && document.getElementById('me-card').textContent === 'SIGN IN TO POST');
-    check('sign out returns to SIGN IN TO POST', true);
+    check('confirming signs out and returns to SIGN IN TO POST', await noSheet() && !(await page.isVisible('#settings-btn')) && await page.evaluate(() => localStorage.getItem('skistatus.profile') === null));
     check('signed-out viewer now sees Benny in the list', (await boardNames(page)).includes('Benny'));
     await ctx.close();
 
@@ -506,9 +638,7 @@ async function googleSignIn(page, button = '#google-btn') {
     await sk.fill('#name-input', 'Skewed');
     await sk.click('#name-save-btn');
     await sk.waitForSelector('#name-modal', { state: 'hidden' });
-    await sk.click('#me-card');
     await sk.click('.status-btn[data-status=working]');
-    await sk.click('#save-status-btn');
     await sk.waitForSelector('#me-card .status-indicator.working');
     await sk.waitForTimeout(500);
     const skUid = await dbGet('names/skewed');
@@ -786,7 +916,7 @@ async function googleSignIn(page, button = '#google-btn') {
         let k = await card(pg);
         check('installed app picks up where Safari left off: "INSTALLED." "Now sign in." (Step 4 of 6)', k.step === 'signin' && k.title === 'INSTALLED.' && k.sub === 'Now sign in.' && k.progress === 'Step 4 of 6' && k.primary === 'CONTINUE WITH GOOGLE');
         check('installed app: no install steps, no "How to install" link, quiet exit only', !(await pg.isVisible('#how-install-btn')) && k.exit === 'Just look at the board' && !k.back && k.fits);
-        await shot(pg, '15_onboard_app_signin.png');
+        await shot(pg, '14b_onboard_app_signin.png');
         await googleSignIn(pg, '#ob-primary');
         await pg.waitForFunction(() => document.getElementById('onboard').dataset.step === 'name');
         k = await card(pg);
@@ -810,21 +940,17 @@ async function googleSignIn(page, button = '#google-btn') {
         k = await card(pg);
         check('then SET YOUR FIRST STATUS (Step 6 of 6) with the three statuses', k.title === 'SET YOUR FIRST STATUS' && k.progress === 'Step 6 of 6' && k.primary === null
             && (await pg.$$eval('#ob-visual .status-btn', (b) => b.map((x) => x.textContent.trim()).join())) === 'Skiing,Working,Skiing Later' && k.fits && (await obTargets(pg)).length === 0);
-        await shot(pg, '16_onboard_app_status.png');
+        await shot(pg, '14c_onboard_app_status.png');
         await pg.click('#ob-visual .status-btn[data-ob-status=later]');
-        await pg.waitForSelector('#status-modal.active');
-        await pg.waitForTimeout(400);   // slide-up animation
-        check('tapping a status opens the status sheet on top, already on that status', await pg.$eval('.status-btn[data-status=later]', (b) => b.classList.contains('selected'))
-            && await pg.evaluate(() => { const b = document.getElementById('save-status-btn').getBoundingClientRect(); return (document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2) || {}).id === 'save-status-btn'; }));
-        await pg.click('#save-status-btn');
         await pg.waitForFunction(() => document.getElementById('onboard').dataset.step === 'done');
         k = await card(pg);
+        check('first status is one tap inside the flow (no sheet)', await pg.$$eval('.modal', (m) => m.every((x) => !x.classList.contains('active'))));
         check('ends on "YOU\'RE ON THE BOARD" with your own row shown', k.title === "YOU'RE ON THE BOARD" && k.primary === 'SEE THE BOARD' && k.exit === null
             && (await pg.textContent('#ob-visual .user-name')) === 'Newbie' && await pg.$eval('#ob-visual .status-indicator', (d) => d.classList.contains('later')));
-        await shot(pg, '17_onboard_app_done.png');
+        await shot(pg, '14d_onboard_app_done.png');
         await pg.click('#ob-primary');
         k = await card(pg);
-        check('SEE THE BOARD lands on the board with your row pinned', !k.open && k.saved.done === true && (await pg.textContent('#me-card .user-name')) === 'Newbie');
+        check('SEE THE BOARD lands on the board with your row pinned and the time suggestion waiting', !k.open && k.saved.done === true && (await pg.textContent('#me-card .user-name')) === 'Newbie' && !!(await pg.$('#ghost-time')));
         await pg.reload();
         await pg.waitForSelector('#me-card .user-name');
         check('finished flow is remembered: not shown again', !(await card(pg)).open);
@@ -858,6 +984,138 @@ async function googleSignIn(page, button = '#google-btn') {
         await pg.click('#ob-exit');
         await pg.click('#me-card');
         check('in the installed app, after "Just look at the board", SIGN IN TO POST opens the normal sign-in sheet', await pg.$eval('#auth-modal', (m) => m.classList.contains('active')) && !(await card(pg)).open);
+        await c.close();
+    }
+
+    let appSource2;
+    // =====================================================================
+    // 11. Seamless use: name asked once, instant cached open, offline, silent updates
+    // =====================================================================
+    {
+        // Same Google account on a second device: the name is already known, never asked again.
+        const c = await browser.newContext(PHONE);
+        await skipIntro(c);
+        const pg = await c.newPage();
+        const errs = [];
+        watchConsole(pg, errs);
+        let nameSheetSeen = false;
+        await pg.exposeFunction('__nameSheet', () => { nameSheetSeen = true; });
+        await pg.addInitScript(() => addEventListener('DOMContentLoaded', () => new MutationObserver(() => {
+            if (document.getElementById('name-modal').classList.contains('active')) window.__nameSheet();
+        }).observe(document.getElementById('name-modal'), { attributes: true })));
+        await pg.goto(APP);
+        await pg.waitForSelector('#me-card');
+        await pg.click('#me-card');
+        await googleSignIn(pg, '#google-btn', bennyEmail);
+        await pg.waitForSelector('#me-card .user-name');
+        await pg.waitForTimeout(800);
+        check('second device, same account: name already there, the name sheet never appears', (await pg.textContent('#me-card .user-name')) === 'Benny' && !nameSheetSeen);
+        await pg.click('.status-btn[data-status=skiing]');
+        await pg.waitForSelector('#me-card .status-indicator.skiing');
+        await pg.waitForTimeout(600);
+
+        // Instant open: the last-seen board is kept on the device
+        const kept = await pg.evaluate(() => JSON.parse(localStorage.getItem('skistatus.board')));
+        check('last-seen board kept in localStorage: today only (no Ghost from yesterday)', kept.date === today && Object.values(kept.statuses).every((r) => r.date === today)
+            && Object.values(kept.statuses).some((r) => r.name === 'Marko') && !Object.values(kept.statuses).some((r) => r.name === 'Ghost'), JSON.stringify(Object.keys(kept.statuses)));
+        const before = await boardNames(pg);
+        // Database unreachable from now on (requests and websockets to the emulator's database are cut)
+        await c.route(/127\.0\.0\.1:9000/, (r) => r.abort());
+        await c.routeWebSocket(/127\.0\.0\.1:9000/, (ws) => ws.close());
+        await pg.reload();
+        await pg.waitForSelector('#me-card');
+        await pg.waitForTimeout(1500);
+        const painted = { names: await boardNames(pg), msg: await pg.$eval('#board-message', (m) => (m.hidden ? '' : m.textContent)), me: await pg.textContent('#me-card') };
+        check('database unreachable: board is painted from the kept copy, never "Loading..." or blank', JSON.stringify(painted.names) === JSON.stringify(before) && painted.msg === '' && before.length >= 4, JSON.stringify(painted));
+        check('database unreachable: still signed in, own row and one-tap buttons shown, no sign-in prompt', /^Benny/.test(painted.me) && await pg.isVisible('.status-btn[data-status=working]')
+            && await pg.$eval('#me-card .status-indicator', (d) => d.classList.contains('skiing')) && await pg.$$eval('.modal', (m) => m.every((x) => !x.classList.contains('active'))));
+        await pg.click('.status-btn[data-status=working]');
+        check('one tap while the database is unreachable shows on the row straight away', await pg.$eval('#me-card .status-indicator', (d) => d.classList.contains('working')));
+        // a kept copy from an earlier day is never shown
+        await pg.evaluate((y) => {
+            const k = JSON.parse(localStorage.getItem('skistatus.board'));
+            k.date = y; for (const r of Object.values(k.statuses)) r.date = y;
+            localStorage.setItem('skistatus.board', JSON.stringify(k));
+        }, yesterday);
+        await pg.reload();
+        await pg.waitForSelector('#me-card');
+        await pg.waitForTimeout(800);
+        check('kept copy from a past Jackson date: none of its rows are shown', (await boardNames(pg)).length === 0 && (await pg.textContent('#board-message')) === 'Loading...'
+            && (await pg.textContent('#me-card')).includes('NOT SET'));
+        await c.unrouteAll({ behavior: 'ignoreErrors' });
+        await pg.reload();
+        await pg.waitForSelector('.column .user-card');
+
+        // Fully offline launch: shell and Firebase SDK come from the service worker
+        await pg.evaluate(() => navigator.serviceWorker.ready);
+        await pg.reload();
+        await pg.waitForSelector('.column .user-card');
+        check('page is controlled by the service worker', await pg.evaluate(() => !!navigator.serviceWorker.controller));
+        await c.setOffline(true);
+        await pg.reload().catch(() => {});
+        const offlineOk = await pg.waitForSelector('.column .user-card', { timeout: 8000 }).then(() => true, () => false);
+        check('no connection at all: the app still opens with the board and own row (shell + SDK from the service worker)', offlineOk
+            && (await boardNames(pg)).includes('Marko') && /^Benny/.test(await pg.textContent('#me-card').catch(() => '')));
+        if (offlineOk) {
+            const t0 = Date.now();
+            await pg.click('.status-btn[data-status=later]');
+            const changed = await pg.waitForSelector('#me-card .status-indicator.later', { timeout: 5000 }).then(() => true, () => false);
+            check('offline one-tap: row changes (within a second)', changed && Date.now() - t0 < 1000, `${Date.now() - t0}ms`);
+            check('offline: no sign-in prompt, no reload prompt', await pg.$$eval('.modal', (m) => m.every((x) => !x.classList.contains('active'))) && !/reload|sign in/i.test(await pg.innerText('body')), (await pg.innerText('body')).slice(0, 200));
+            await c.setOffline(false);
+            const bUid = await dbGet('names/benny');
+            let synced = null;
+            for (let i = 0; i < 60 && !(synced && synced.status === 'later'); i++) { await pg.waitForTimeout(500); synced = await dbGet(`statuses/${bUid}`); }
+            check('back online: the offline tap reaches the database by itself', synced && synced.status === 'later', JSON.stringify(synced));
+        }
+        await c.setOffline(false);
+
+        // Silent update: a new service worker waits while the page is in use, takes over when hidden, never reloads.
+        // A second copy of the site is served here on its own port so that its sw.js can "change" like a new deploy.
+        const root = path.join(__dirname, '..');
+        const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
+        let build = '';
+        const server = http.createServer((req, res) => {
+            const rel = decodeURIComponent(req.url.split('?')[0]).replace(/^\/+/, '') || 'index.html';
+            const file = path.join(root, rel);
+            if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end(); return; }
+            res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+            res.end(rel === 'sw.js' ? fs.readFileSync(file, 'utf8') + build : fs.readFileSync(file));
+        });
+        await new Promise((r) => server.listen(8011, '127.0.0.1', r));
+        const up = await c.newPage();
+        await up.goto('http://localhost:8011/?emulator=1');
+        await up.waitForSelector('.column .user-card');
+        await up.evaluate(() => navigator.serviceWorker.ready);
+        await up.reload();
+        await up.waitForSelector('.column .user-card');
+        await up.evaluate(() => { window.__marker = 'same page'; window.__controllerChanges = 0; navigator.serviceWorker.addEventListener('controllerchange', () => { window.__controllerChanges++; }); });
+        build = '\n// new build';
+        const waiting = await up.evaluate(async () => {
+            const reg = await navigator.serviceWorker.getRegistration();
+            await reg.update();
+            for (let i = 0; i < 80 && !reg.waiting; i++) await new Promise((r) => setTimeout(r, 100));
+            return { waiting: !!reg.waiting, active: reg.active && reg.active.state };
+        }).catch((e) => ({ error: String(e) }));
+        await up.waitForTimeout(500);
+        check('new service worker downloads and WAITS while the page is open (does not take over mid-use)', waiting.waiting === true
+            && await up.evaluate(async () => window.__controllerChanges === 0 && !!(await navigator.serviceWorker.getRegistration()).waiting), JSON.stringify(waiting));
+        if (waiting.waiting) {
+            await up.evaluate(() => {
+                Object.defineProperty(document, 'hidden', { get: () => true, configurable: true });
+                document.dispatchEvent(new Event('visibilitychange'));
+            });
+            const took = await up.evaluate(async () => {
+                const reg = await navigator.serviceWorker.getRegistration();
+                for (let i = 0; i < 50 && reg.waiting; i++) await new Promise((r) => setTimeout(r, 100));
+                return { waiting: !!reg.waiting, marker: window.__marker };
+            });
+            check('once the app is in the background the new version takes over; the page was not reloaded', took.waiting === false && took.marker === 'same page', JSON.stringify(took));
+            await up.evaluate(() => { delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); });
+            check('board still there afterwards, nobody asked to reload', (await boardNames(up)).includes('Marko') && !/reload|update available/i.test(await up.innerText('body')));
+        }
+        server.close();
+        check('app code never reloads the page or prompts for an update', !/location\.reload|controllerchange|confirm\(/.test(appSource2 = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8')));
         await c.close();
     }
 

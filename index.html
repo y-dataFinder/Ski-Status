@@ -46,8 +46,31 @@
 
         <div class="reset-notice">*Statuses clear daily*</div>
 
-        <!-- Your own row: pinned above the board, one tap opens the picker -->
-        <div id="me-slot" class="me-slot"></div>
+        <!-- Your own row, pinned above the board, with one-tap status buttons under it -->
+        <div class="me-block">
+            <div id="me-slot" class="me-slot"></div>
+            <div id="me-controls" class="me-controls" hidden>
+                <div class="quick-status" role="group" aria-label="Set your status">
+                    <button type="button" class="status-btn" data-status="skiing"><span class="status-indicator skiing"></span>Skiing</button>
+                    <button type="button" class="status-btn" data-status="working"><span class="status-indicator working"></span>Working</button>
+                    <button type="button" class="status-btn" data-status="later"><span class="status-indicator later"></span>Later</button>
+                </div>
+                <!-- 24-hour scroll wheels, opened by tapping your saved time. Deliberately not
+                     <input type=time>: iPhones render that as 12-hour. -->
+                <div id="later-picker" class="later-picker" hidden>
+                    <div class="time-picker" id="time-picker">
+                        <!-- app.js fills in the rows (hours 06-18, minutes 00/15/30/45) -->
+                        <div class="wheel" id="wheel-hour" role="listbox" tabindex="0" aria-label="Hour (24-hour)"></div>
+                        <div class="tp-colon" aria-hidden="true">:</div>
+                        <div class="wheel" id="wheel-minute" role="listbox" tabindex="0" aria-label="Minute"></div>
+                    </div>
+                    <label class="checkbox-option" for="no-time-checkbox">
+                        <input type="checkbox" id="no-time-checkbox">
+                        <span>No set time</span>
+                    </label>
+                </div>
+            </div>
+        </div>
 
         <div id="board-message" class="empty-state">Loading...</div>
         <div class="board-columns">
@@ -56,8 +79,7 @@
         </div>
 
         <footer id="account-bar" class="account-bar">
-            <button id="change-name-btn" class="link-btn" hidden>Change name</button>
-            <button id="sign-out-btn" class="link-btn" hidden>Sign out</button>
+            <button id="settings-btn" class="link-btn" aria-label="Settings" hidden>...</button>
             <button id="how-install-btn" class="link-btn" hidden>How to install</button>
         </footer>
     </div>
@@ -118,48 +140,26 @@
         </div>
     </div>
 
-    <!-- Status sheet -->
-    <div id="status-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="status-title">
+    <!-- Settings sheet: change name, and sign out behind a confirmation -->
+    <div id="settings-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
         <div class="modal-content">
-            <h2 id="status-title">Your Status</h2>
-            <div class="status-options-grid">
-                <button class="status-btn" data-status="skiing">
-                    <span class="status-indicator skiing"></span>
-                    Skiing
-                </button>
-                <button class="status-btn" data-status="working">
-                    <span class="status-indicator working"></span>
-                    Working
-                </button>
-                <button class="status-btn" data-status="later">
-                    <span class="status-indicator later"></span>
-                    Skiing Later
-                </button>
-            </div>
-
-            <!-- 24-hour scroll-wheel picker. Deliberately not <input type=time>: iPhones render that as 12-hour. -->
-            <div id="later-picker" class="later-picker" hidden>
-                <div class="time-picker" id="time-picker">
-                    <!-- Scroll wheels; app.js fills in the rows (hours 06-18, minutes 00/15/30/45) -->
-                    <div class="wheel" id="wheel-hour" role="listbox" tabindex="0" aria-label="Hour (24-hour)"></div>
-                    <div class="tp-colon" aria-hidden="true">:</div>
-                    <div class="wheel" id="wheel-minute" role="listbox" tabindex="0" aria-label="Minute"></div>
+            <h2 id="settings-title">Settings</h2>
+            <div id="settings-main">
+                <p id="settings-account" class="sheet-hint"></p>
+                <div class="status-options-grid">
+                    <button type="button" id="change-name-btn" class="btn">Change name</button>
+                    <button type="button" id="sign-out-btn" class="btn">Sign out</button>
                 </div>
-                <label class="checkbox-option" for="no-time-checkbox">
-                    <input type="checkbox" id="no-time-checkbox">
-                    <span>No set time</span>
-                </label>
+                <div class="modal-actions">
+                    <button type="button" id="settings-close-btn" class="btn btn-primary">Close</button>
+                </div>
             </div>
-
-            <label class="checkbox-option" for="backcountry-checkbox">
-                <input type="checkbox" id="backcountry-checkbox">
-                <span>Backcountry Gear</span>
-            </label>
-
-            <p id="status-message" class="sheet-message" role="status"></p>
-            <div class="modal-actions">
-                <button id="save-status-btn" class="btn btn-primary">Save</button>
-                <button id="cancel-btn" class="btn">Cancel</button>
+            <div id="sign-out-confirm" hidden>
+                <p class="sheet-hint">Sign out on this device? You will need to sign in with Google again to post.</p>
+                <div class="modal-actions">
+                    <button type="button" id="sign-out-cancel-btn" class="btn btn-primary">Stay signed in</button>
+                    <button type="button" id="sign-out-confirm-btn" class="btn">Sign out</button>
+                </div>
             </div>
         </div>
     </div>

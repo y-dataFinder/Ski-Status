@@ -199,8 +199,128 @@ h1 {
 }
 
 /* Your own row, pinned above the board */
-.me-slot {
+.me-block {
     margin-bottom: 24px;
+}
+
+/* one tap sets your status */
+.me-controls {
+    margin-top: 8px;
+}
+
+.quick-status {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+}
+
+.quick-status .status-btn {
+    flex-direction: column;
+    justify-content: center;
+    gap: 6px;
+    min-height: 72px;
+    padding: 8px 4px;
+    text-align: center;
+    letter-spacing: 1px;
+}
+
+.me-controls .later-picker {
+    margin: 8px 0 0;
+}
+
+/* your own row: wraps if the name and the time don't fit on one line */
+.me-card.mine {
+    cursor: default;
+    flex-wrap: wrap;
+    row-gap: 2px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+}
+
+.me-card.mine .user-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* "these scroll" nudge: rows dip one row and spring back (see playWheelHint in app.js) */
+.wheel.hint > * {
+    animation: wheel-hint 600ms ease-in-out;
+}
+
+#wheel-minute.hint > * {
+    animation-delay: 120ms;
+}
+
+@keyframes wheel-hint {
+    0%, 100% { transform: translateY(0); }
+    40% { transform: translateY(-46px); }
+    70% { transform: translateY(5px); }
+}
+
+/* small backcountry switch, apart from the status buttons */
+.bc-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 48px;
+    min-height: 44px;
+    padding: 0 6px;
+    background: none;
+    border: none;
+    color: #666666;
+    font-family: 'VT323', monospace;
+    font-size: 15px;
+    letter-spacing: 1px;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.bc-ring {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 3px solid #664400;
+}
+
+.bc-toggle.on {
+    color: #ff9900;
+}
+
+.bc-toggle.on .bc-ring {
+    border-color: #ff9900;
+}
+
+/* the time on your row is tappable; the suggestion is the same thing, faded */
+.time-btn {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0;
+    background: none;
+    border: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.later-group {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+}
+
+.time-btn.ghost {
+    opacity: 0.35;
+    margin-left: 6px;
+}
+
+.me-card.mine > .later-group,
+.me-card.mine > .time-btn:not(.ghost),
+.me-card.mine > .last-updated {
+    margin-left: auto;
 }
 
 .me-slot:empty {
@@ -933,7 +1053,8 @@ body.ob-open {
 @media (prefers-reduced-motion: reduce) {
     .flap.flip .flap-char,
     .modal-content,
-    .ob-arrow svg {
+    .ob-arrow svg,
+    .wheel.hint > * {
         animation: none;
     }
 }

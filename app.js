@@ -38,6 +38,10 @@ const HOUR_MIN = 6, HOUR_MAX = 18;          // Skiing Later picker range (24h)
 const MINUTE_STEP = 15;
 // Words of letters / digits / . ' - separated by single spaces (same pattern as the rules).
 const NAME_RE = /^[A-Za-z0-9.'-]+( [A-Za-z0-9.'-]+)*$/;
+const BOARD_KEY = 'skistatus.board';           // last-seen board, painted first on the next launch
+const PROFILE_KEY = 'skistatus.profile';       // own board name, so the row shows before the network answers
+const WHEEL_HINT_KEY = 'skistatus.wheelHint';  // how many times the "these scroll" nudge has played
+const WHEEL_HINT_TIMES = 3;
 const ONBOARD_KEY = 'skistatus.onboard';       // guided install/setup: where the person got to
 
 // ---------------------------------------------------------------------------
@@ -110,7 +114,9 @@ let obCopied = false;
 let installPrompt = null;       // Android Chrome's saved "beforeinstallprompt" event
 let androidWaited = false;      // true once we've given that event a few seconds to arrive
 
-let selectedStatus = null;
+// One-tap status state
+let laterOpen = false;          // are the time wheels showing?
+let ghostOn = false;            // offer the faded "@ 13:30" suggestion (only after tapping Later)
 let tpHour = HOUR_MIN;
 let tpMinute = 0;
 
@@ -119,6 +125,51 @@ const meSlot = $('me-slot');
 const boardMessage = $('board-message');
 const column1 = $('column-1');
 const column2 = $('column-2');
+
+// ---------------------------------------------------------------------------
+// Instant open: last-seen board + own profile, kept on this device
+// ---------------------------------------------------------------------------
+// The board is painted from these straight away, then replaced by live data. Only rows
+// stamped with today's Jackson date are ever drawn, so an old copy can never show
+// yesterday's statuses.
+
+function readStored(key) {
+    try { return JSON.parse(localStorage.getItem(key)) || null; } catch (e) { return null; }
+}
+function writeStored(key, value) {
+    try {
+        if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, JSON.stringify(value));
+    } catch (e) { /* private mode / storage full: the app still works, just not instantly */ }
+}
+
+let cachedProfile = readStored(PROFILE_KEY);       // { uid, name, nameKey } or null
+if (!cachedProfile || typeof cachedProfile.uid !== 'string' || typeof cachedProfile.name !== 'string') cachedProfile = null;
+let cacheDate = '';                                // Jackson date the stored board belongs to
+let lastBoardJson = '';
+{
+    const stored = readStored(BOARD_KEY);
+    if (stored && stored.statuses && typeof stored.statuses === 'object' && stored.names && typeof stored.names === 'object') {
+        statuses = stored.statuses;
+        names = stored.names;
+        serverOffset = Number(stored.offset) || 0;
+        cacheDate = String(stored.date || '');
+    }
+}
+
+function saveBoard(today, rows) {
+    const keep = { date: today, offset: serverOffset, statuses: Object.fromEntries(rows), names: {} };
+    for (const [uid, row] of rows) keep.names[nameKeyOf(row.name)] = uid;
+    const json = JSON.stringify(keep);
+    if (json === lastBoardJson) return;
+    lastBoardJson = json;
+    cacheDate = today;
+    try { localStorage.setItem(BOARD_KEY, json); } catch (e) { /* see writeStored */ }
+}
+
+function saveProfile(uid, value) {
+    cachedProfile = value ? { uid, name: value.name, nameKey: value.nameKey } : null;
+    writeStored(PROFILE_KEY, cachedProfile);
+}
 
 // ---------------------------------------------------------------------------
 // Date / time helpers (always America/Denver, always the server's clock)
@@ -237,68 +288,120 @@ function userCard(uid, entry, signatures) {
     return card;
 }
 
+// The small backcountry switch on your own row (off again whenever a status is picked).
+function backcountryToggle(mine) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'bc-toggle';
+    btn.className = mine.backcountry ? 'bc-toggle on' : 'bc-toggle';
+    btn.setAttribute('aria-pressed', String(Boolean(mine.backcountry)));
+    btn.setAttribute('aria-label', 'Backcountry gear');
+    const ring = document.createElement('span');
+    ring.className = 'bc-ring';
+    btn.append(ring, 'BC');
+    btn.addEventListener('click', () => writeStatus(mine.status, mine.laterTime || null, !mine.backcountry));
+    return btn;
+}
+
 function renderMe(mine, signatures) {
     meSlot.replaceChildren();
-    if (!authReady) return;
+    // Until sign-in state is known, assume the person from last time is still signed in.
+    const myUid = user ? user.uid : (!authReady && cachedProfile ? cachedProfile.uid : null);
+    const mineProfile = user ? profile : (!authReady ? cachedProfile : null);
+    if (!authReady && !myUid) return;
 
-    const card = document.createElement('button');
-    card.type = 'button';
-    card.id = 'me-card';
-    card.className = 'user-card me-card';
+    const cta = (text, onClick, error = false) => {
+        const card = document.createElement('button');
+        card.type = 'button';
+        card.id = 'me-card';
+        card.className = error ? 'user-card me-card cta error' : 'user-card me-card cta';
+        card.textContent = text;
+        card.addEventListener('click', onClick);
+        meSlot.appendChild(card);
+    };
 
-    if (!user) {
-        card.classList.add('cta');
-        card.textContent = 'SIGN IN TO POST';
+    if (!myUid) {
         // In a phone browser, posting starts with installing (sign-in lives in the app).
-        card.addEventListener('click', ON_PHONE_BROWSER ? openOnboard : openAuthSheet);
-    } else if (profileError) {
-        card.classList.add('cta', 'error');
-        card.textContent = "CAN'T LOAD YOUR PROFILE - TAP TO RETRY";
-        card.addEventListener('click', watchProfile);
-    } else if (!profileLoaded) {
-        return;
-    } else if (!profile) {
-        card.classList.add('cta');
-        card.textContent = 'PICK A BOARD NAME';
-        card.addEventListener('click', openNameSheet);
+        cta('SIGN IN TO POST', ON_PHONE_BROWSER ? openOnboard : openAuthSheet);
+    } else if (profileError && !mineProfile) {
+        cta("CAN'T LOAD YOUR PROFILE - TAP TO RETRY", () => watchProfile(), true);
+    } else if (!mineProfile) {
+        if (profileLoaded) cta('PICK A BOARD NAME', openNameSheet);
     } else {
+        const card = document.createElement('div');
+        card.id = 'me-card';
+        card.className = 'user-card me-card mine';
         const name = document.createElement('span');
         name.className = 'user-name';
-        name.textContent = profile.name;
+        name.textContent = mineProfile.name;
         card.append(indicator(mine), name);
-        if (mine) {
-            card.append(statusDetail(user.uid, mine, signatures));
-        } else {
+        if (!mine) {
             const hint = document.createElement('span');
             hint.className = 'me-hint';
-            hint.textContent = 'TAP TO SET';
+            hint.textContent = 'NOT SET';
             card.append(hint);
+        } else {
+            card.append(backcountryToggle(mine));
+            if (mine.status !== 'later') {
+                card.append(statusDetail(myUid, mine, signatures));
+            } else if (mine.laterTime) {
+                // The saved time is a button: tapping it opens the wheels to change it.
+                const adjust = document.createElement('button');
+                adjust.type = 'button';
+                adjust.id = 'time-adjust';
+                adjust.className = 'time-btn';
+                adjust.setAttribute('aria-label', `Later at ${mine.laterTime}. Change the time`);
+                adjust.setAttribute('aria-expanded', String(laterOpen));
+                adjust.append(statusDetail(myUid, mine, signatures));
+                adjust.addEventListener('click', () => { laterOpen = !laterOpen; render(); });
+                card.append(adjust);
+            } else if (ghostOn) {
+                // A faded suggestion, like ghost text: nothing is saved unless it is tapped.
+                const { hour, minute } = defaultLaterTime();
+                const suggestion = `${pad2(hour)}:${pad2(minute)}`;
+                const ghost = document.createElement('button');
+                ghost.type = 'button';
+                ghost.id = 'ghost-time';
+                ghost.className = 'time-btn ghost';
+                ghost.dataset.time = suggestion;
+                ghost.setAttribute('aria-label', `Add a time: ${suggestion}`);
+                ghost.append(flap(`@ ${suggestion}`, false));
+                ghost.addEventListener('click', () => { ghostOn = false; writeStatus('later', suggestion, Boolean(mine.backcountry)); });
+                // LATER and its suggestion stay together (and wrap together on a narrow screen).
+                const group = document.createElement('span');
+                group.className = 'later-group';
+                group.append(flap('LATER', false), ghost);
+                card.append(group);
+            }
         }
-        card.setAttribute('aria-label', `${profile.name}: update your status`);
-        card.addEventListener('click', () => openStatusSheet());
+        meSlot.appendChild(card);
     }
-    meSlot.appendChild(card);
 }
 
 function render() {
     const today = denverToday();
     lastRenderedDate = today;
+    const myUid = user ? user.uid : (!authReady && cachedProfile ? cachedProfile.uid : null);
 
     // Only statuses stamped with today's Jackson date are on the board. Nothing is ever
     // wiped: yesterday's entries just stop matching.
     // A row must also hold the reservation for the name it shows (/names), so two people
     // can never appear under the same name. The rules enforce this too.
-    const todays = Object.entries(statuses).filter(([uid, s]) =>
-        s && typeof s === 'object' && s.date === today && typeof s.name === 'string' && STATUSES.includes(s.status)
-        && names[nameKeyOf(s.name)] === uid);
+    const valid = ([, s]) => s && typeof s === 'object' && s.date === today && typeof s.name === 'string' && STATUSES.includes(s.status);
+    const todays = Object.entries(statuses).filter((row) => valid(row) && names[nameKeyOf(row[1].name)] === row[0]);
+    const mine = myUid && valid([myUid, statuses[myUid]]) ? statuses[myUid] : null;
     const signatures = new Map(todays.map(([uid, s]) => [uid, signatureOf(s)]));
+    if (mine) signatures.set(myUid, signatureOf(mine));
 
-    const mineEntry = user ? todays.find(([uid]) => uid === user.uid) : null;
     const others = todays
-        .filter(([uid]) => !user || uid !== user.uid)
+        .filter(([uid]) => uid !== myUid)
         .sort((a, b) => a[1].name.localeCompare(b[1].name, 'en', { sensitivity: 'base' }));
 
-    renderMe(mineEntry ? mineEntry[1] : null, signatures);
+    if (!mine || mine.status !== 'later') { ghostOn = false; laterOpen = false; }
+    if (mine && mine.laterTime) ghostOn = false;
+    if (mine && !mine.laterTime && laterPicker.hidden) laterOpen = false;
+    renderMe(mine, signatures);
+    updateControls(mine, Boolean(myUid && (user ? profile : cachedProfile)));
 
     column1.replaceChildren();
     column2.replaceChildren();
@@ -307,15 +410,16 @@ function render() {
         (i < midpoint ? column1 : column2).appendChild(userCard(uid, entry, signatures));
     });
 
+    const live = statusesLoaded && namesLoaded;
+    if (live && !boardError) saveBoard(today, todays);
     let message = '';
     if (boardError) message = boardError;
-    else if (!statusesLoaded || !namesLoaded) message = 'Loading...';
-    else if (todays.length === 0) message = 'No one has posted today.';
+    else if (!live && cacheDate !== today) message = 'Loading...';      // nothing from today to show yet
+    else if (todays.length === 0 && !mine) message = 'No one has posted today.';
     boardMessage.textContent = message;
     boardMessage.hidden = !message;
 
-    $('change-name-btn').hidden = !(user && profile);
-    $('sign-out-btn').hidden = !user;
+    $('settings-btn').hidden = !user;
 
     prevSignatures = signatures;
 
@@ -327,7 +431,7 @@ function render() {
 // Sheets (modals)
 // ---------------------------------------------------------------------------
 
-const sheets = ['auth-modal', 'name-modal', 'status-modal'].map($);
+const sheets = ['auth-modal', 'name-modal', 'settings-modal'].map($);
 
 function openSheet(el) {
     sheets.forEach((s) => s.classList.toggle('active', s === el));
@@ -388,7 +492,27 @@ function googleSignIn(messageEl) {
 googleBtn.addEventListener('click', () => googleSignIn(authMessage));
 
 $('auth-cancel-btn').addEventListener('click', closeSheets);
-$('sign-out-btn').addEventListener('click', () => signOut(auth));
+
+// ---------------------------------------------------------------------------
+// Settings (change name, sign out)
+// ---------------------------------------------------------------------------
+// Nobody is ever signed out by the app itself. Signing out takes three deliberate taps:
+// the "..." button, Sign out, and the confirmation.
+
+function openSettings() {
+    $('settings-main').hidden = false;
+    $('sign-out-confirm').hidden = true;
+    $('settings-account').textContent = user && user.email ? `Signed in as ${user.email}` : '';
+    openSheet($('settings-modal'));
+}
+$('settings-btn').addEventListener('click', openSettings);
+$('settings-close-btn').addEventListener('click', closeSheets);
+$('sign-out-btn').addEventListener('click', () => {
+    $('settings-main').hidden = true;
+    $('sign-out-confirm').hidden = false;
+});
+$('sign-out-cancel-btn').addEventListener('click', openSettings);
+$('sign-out-confirm-btn').addEventListener('click', () => { closeSheets(); signOut(auth); });
 
 // ---------------------------------------------------------------------------
 // Board name
@@ -407,7 +531,7 @@ function openNameSheet() {
     nameInput.focus();
 }
 
-$('change-name-btn').addEventListener('click', openNameSheet);
+$('change-name-btn').addEventListener('click', openNameSheet);     // lives in the settings sheet
 $('name-cancel-btn').addEventListener('click', closeSheets);
 
 // Validate and save a board name. Used by the name sheet and by the setup flow; messages
@@ -463,15 +587,37 @@ $('name-form').addEventListener('submit', async (e) => {
 });
 
 // ---------------------------------------------------------------------------
-// Status sheet + 24-hour time picker
+// One-tap status (the buttons under your own row) + 24-hour time wheels
 // ---------------------------------------------------------------------------
 
-const statusBtns = [...document.querySelectorAll('.status-btn')];
+const meControls = $('me-controls');
+const statusBtns = [...meControls.querySelectorAll('.status-btn')];
 const laterPicker = $('later-picker');
 const timePicker = $('time-picker');
 const noTimeCheckbox = $('no-time-checkbox');
-const backcountryCheckbox = $('backcountry-checkbox');
-const statusMessage = $('status-message');
+let pendingTap = null;
+let placing = false;            // true while the code (not a finger) is positioning the wheels
+let timeWriteTimer = null;
+
+// Save a status. The board shows it at once; the write to Firebase follows in the
+// background (the SDK also queues it while briefly offline).
+function writeStatus(status, laterTime = null, backcountry = false) {
+    if (!user || !profile) return;
+    const uid = user.uid;
+    const entry = { name: profile.name, status, backcountry, date: denverToday(), updatedAt: serverTimestamp() };
+    if (status === 'later' && laterTime) entry.laterTime = laterTime;
+    const before = statuses[uid];
+    statuses = { ...statuses, [uid]: { ...entry, updatedAt: serverNow() } };
+    render();
+    set(ref(db, `statuses/${uid}`), entry).catch((err) => {
+        console.error('Saving status failed:', err);
+        const copy = { ...statuses };
+        if (before) copy[uid] = before; else delete copy[uid];
+        statuses = copy;
+        render();
+        showBanner("Couldn't save your status. Try again.", 6000);
+    });
+}
 
 // --- Scroll wheels (hour, minute) ---------------------------------------------------
 // Each wheel is a scroll box with CSS scroll-snap; the row parked in the centre is the
@@ -587,92 +733,94 @@ const MINUTE_VALUES = Array.from({ length: 60 / MINUTE_STEP }, (_, i) => i * MIN
 const hourWheel = buildWheel($('wheel-hour'), HOUR_VALUES);
 const minuteWheel = buildWheel($('wheel-minute'), MINUTE_VALUES);
 
-// Copy the wheels' values into tpHour/tpMinute and refresh the dimmed state.
+// Copy the wheels' values into tpHour/tpMinute and refresh the dimmed state. When a
+// person (not the code) moved them, save the new time shortly after they stop.
 function syncTime() {
     tpHour = hourWheel.value();
     tpMinute = minuteWheel.value();
     timePicker.classList.toggle('disabled', noTimeCheckbox.checked);
     timePicker.dataset.value = `${pad2(tpHour)}:${pad2(tpMinute)}`;
+    if (placing || laterPicker.hidden) return;
+    clearTimeout(timeWriteTimer);
+    timeWriteTimer = setTimeout(writeTime, 350);
 }
 
-function selectStatus(status) {
-    selectedStatus = status;
+function writeTime() {
+    const mine = myStatusToday();
+    if (!mine || mine.status !== 'later' || laterPicker.hidden) return;
+    const want = noTimeCheckbox.checked ? null : `${pad2(tpHour)}:${pad2(tpMinute)}`;
+    if ((mine.laterTime || null) !== want) writeStatus('later', want, Boolean(mine.backcountry));
+}
+
+// Bring the buttons and wheels in line with the current status. Called on every render.
+function updateControls(mine, show) {
+    meControls.hidden = !show;
+    const status = show && mine ? mine.status : null;
     statusBtns.forEach((b) => {
         const on = b.dataset.status === status;
         b.classList.toggle('selected', on);
         b.setAttribute('aria-pressed', String(on));
     });
+    const open = show && laterOpen && status === 'later';
     const wasHidden = laterPicker.hidden;
-    laterPicker.hidden = status !== 'later';
-    if (status === 'later' && wasHidden) {
+    laterPicker.hidden = !open;
+    if (open && wasHidden) {
+        const existing = /^\d\d:\d\d$/.test(mine.laterTime || '') ? mine.laterTime : null;
+        if (existing) {
+            tpHour = clamp(Number(existing.slice(0, 2)), HOUR_MIN, HOUR_MAX);
+            tpMinute = Math.floor(Number(existing.slice(3)) / MINUTE_STEP) * MINUTE_STEP;
+        } else {
+            ({ hour: tpHour, minute: tpMinute } = defaultLaterTime());
+        }
+        noTimeCheckbox.checked = !existing;
         // A hidden box cannot be scrolled, so the wheels are positioned (instantly, no
         // animation) at the moment they appear.
+        placing = true;
+        hourWheel.preset(tpHour);
+        minuteWheel.preset(tpMinute);
         hourWheel.place();
         minuteWheel.place();
+        syncTime();
+        placing = false;
+        playWheelHint();
     }
-    setMessage(statusMessage, '');
 }
 
-// preselect: open with this status already chosen (used by the setup flow).
-function openStatusSheet(preselect = null) {
-    if (!user || !profile) return;
-    const mine = statuses[user.uid];
-    const current = mine && mine.date === denverToday() ? mine : null;
-
-    backcountryCheckbox.checked = Boolean(current && current.backcountry);
-    const existing = current && current.status === 'later' && /^\d\d:\d\d$/.test(current.laterTime || '')
-        ? current.laterTime : null;
-    if (existing) {
-        tpHour = Math.min(Math.max(Number(existing.slice(0, 2)), HOUR_MIN), HOUR_MAX);
-        tpMinute = Math.floor(Number(existing.slice(3)) / MINUTE_STEP) * MINUTE_STEP;
-    } else {
-        ({ hour: tpHour, minute: tpMinute } = defaultLaterTime());
-    }
-    // Time is optional and off by default; moving a wheel turns it on.
-    noTimeCheckbox.checked = !existing;
-    hourWheel.preset(tpHour);
-    minuteWheel.preset(tpMinute);
-    syncTime();
-    laterPicker.hidden = true;
-    openSheet($('status-modal'));                    // sheet first: wheels need to be on screen
-    selectStatus(preselect || (current ? current.status : null));   // reveals + positions the wheels if "later"
+// The first few times the wheels open, they dip one row and spring back to show that
+// they scroll. It is a CSS transform on the rows, not a real scroll, so the chosen value
+// never changes and nothing is saved. Any touch, scroll or key stops it at once.
+const wheelEls = [hourWheel.el, minuteWheel.el];
+const stopWheelHint = () => wheelEls.forEach((w) => w.classList.remove('hint'));
+function playWheelHint() {
+    if (reducedMotion) return;
+    let played = 0;
+    try { played = Number(localStorage.getItem(WHEEL_HINT_KEY)) || 0; } catch (e) { return; }
+    if (played >= WHEEL_HINT_TIMES) return;
+    try { localStorage.setItem(WHEEL_HINT_KEY, String(played + 1)); } catch (e) { return; }
+    wheelEls.forEach((w) => w.classList.add('hint'));
 }
+for (const w of wheelEls) {
+    for (const type of ['pointerdown', 'touchstart', 'wheel', 'keydown']) w.addEventListener(type, stopWheelHint, { passive: true });
+}
+minuteWheel.el.addEventListener('animationend', stopWheelHint);     // the minute wheel finishes last
 
-statusBtns.forEach((btn) => btn.addEventListener('click', () => selectStatus(btn.dataset.status)));
-
-noTimeCheckbox.addEventListener('change', syncTime);     // ticking it keeps the wheel positions
-
-$('cancel-btn').addEventListener('click', closeSheets);
-
-$('save-status-btn').addEventListener('click', () => {
-    if (!user || !profile) return;
-    if (!selectedStatus) {
-        setMessage(statusMessage, 'Pick a status.');
+// One tap on Skiing / Working / Later saves it. Backcountry starts off each time.
+statusBtns.forEach((btn) => btn.addEventListener('click', () => {
+    // Tapped in the instant before sign-in state has loaded: hold the tap, don't lose it.
+    if (!authReady) { pendingTap = btn; return; }
+    const status = btn.dataset.status;
+    const mine = myStatusToday();
+    if (mine && mine.status === status) {
+        // Already on it. For Later with no time, offer the time suggestion again.
+        if (status === 'later' && !mine.laterTime) { ghostOn = true; laterOpen = false; render(); }
         return;
     }
-    const entry = {
-        name: profile.name,
-        status: selectedStatus,
-        backcountry: backcountryCheckbox.checked,
-        date: denverToday(),
-        updatedAt: serverTimestamp(),
-    };
-    if (selectedStatus === 'later') {
-        // Saved mid-scroll? Take the rows that are in the centre right now.
-        hourWheel.commit();
-        minuteWheel.commit();
-    }
-    if (selectedStatus === 'later' && !noTimeCheckbox.checked) {
-        entry.laterTime = `${pad2(tpHour)}:${pad2(tpMinute)}`;
-    }
-    // The SDK shows the change on the board immediately and syncs in the background
-    // (also when briefly offline), so the sheet can close right away.
-    set(ref(db, `statuses/${user.uid}`), entry).catch((err) => {
-        console.error('Saving status failed:', err);
-        showBanner("Couldn't save your status. Try again.", 6000);
-    });
-    closeSheets();
-});
+    laterOpen = false;
+    ghostOn = status === 'later';
+    writeStatus(status);
+}));
+
+noTimeCheckbox.addEventListener('change', syncTime);     // ticking it keeps the wheel positions
 
 // ---------------------------------------------------------------------------
 // Banner (offline / errors)
@@ -691,27 +839,28 @@ function showBanner(text, autoHideMs = 0) {
 // ---------------------------------------------------------------------------
 // Live data
 // ---------------------------------------------------------------------------
+// If a listener is cut off (for example the sign-in token could not be refreshed while
+// offline), what is on screen stays, and the listener is quietly attached again. Nobody
+// is asked to reload or sign in again.
 
-onValue(ref(db, 'statuses'), (snapshot) => {
-    statuses = snapshot.val() || {};
-    statusesLoaded = true;
-    boardError = '';
-    render();
-}, (err) => {
-    console.error('Board listener error:', err);
-    boardError = "Can't load the board. Reload to try again.";
-    render();
-});
-
-onValue(ref(db, 'names'), (snapshot) => {
-    names = snapshot.val() || {};
-    namesLoaded = true;
-    render();
-}, (err) => {
-    console.error('Names listener error:', err);
-    boardError = "Can't load the board. Reload to try again.";
-    render();
-});
+function listen(path, onData) {
+    let delay = 5000;
+    const attach = () => onValue(ref(db, path), (snapshot) => {
+        delay = 5000;
+        onData(snapshot.val() || {});
+        if (statusesLoaded && namesLoaded) boardError = '';
+        render();
+    }, (err) => {
+        console.warn(`Listener on /${path} stopped, retrying:`, err && err.code);
+        if (cacheDate !== denverToday() && !(statusesLoaded && namesLoaded)) boardError = "Can't load the board. Retrying...";
+        render();
+        setTimeout(attach, delay);
+        delay = Math.min(delay * 2, 60000);
+    });
+    attach();
+}
+listen('statuses', (value) => { statuses = value; statusesLoaded = true; });
+listen('names', (value) => { names = value; namesLoaded = true; });
 
 onValue(ref(db, '.info/serverTimeOffset'), (snapshot) => {
     serverOffset = Number(snapshot.val()) || 0;
@@ -730,40 +879,54 @@ onValue(ref(db, '.info/connected'), (snapshot) => {
     }
 });
 
+let profileRetryTimer = null;
+let profileRetryDelay = 5000;
 function watchProfile() {
+    clearTimeout(profileRetryTimer);
     if (unsubscribeProfile) { unsubscribeProfile(); unsubscribeProfile = null; }
     if (!user) return;
-    profileError = false;
-    unsubscribeProfile = onValue(ref(db, `profiles/${user.uid}`), (snapshot) => {
+    const uid = user.uid;
+    unsubscribeProfile = onValue(ref(db, `profiles/${uid}`), (snapshot) => {
         profile = snapshot.val();
         profileLoaded = true;
         profileError = false;
+        profileRetryDelay = 5000;
+        saveProfile(uid, profile);
         render();
-        // First sign-in: ask for a board name straight away.
+        // The name is asked for once: the very first sign-in on this account. After that
+        // it lives in the database, so every other device already has it.
         if (!profile && !obOpen && !$('name-modal').classList.contains('active')) openNameSheet();
     }, (err) => {
-        // Without this the signed-in user would just see nothing where their row should be.
-        console.error('Profile listener error:', err);
-        profileError = true;
+        // Keep showing the name we already know and try again quietly. Only with nothing
+        // to show does the row say so (tap to retry).
+        console.warn('Profile listener stopped, retrying:', err && err.code);
+        if (!profile) profileError = true;
         render();
+        profileRetryTimer = setTimeout(watchProfile, profileRetryDelay);
+        profileRetryDelay = Math.min(profileRetryDelay * 2, 60000);
     });
 }
 
 onAuthStateChanged(auth, (nextUser) => {
     user = nextUser;
     authReady = true;
-    profile = null;
-    profileLoaded = false;
+    // Start from the name remembered on this device, if it belongs to this account.
+    const known = user && cachedProfile && cachedProfile.uid === user.uid ? cachedProfile : null;
+    profile = known ? { name: known.name, nameKey: known.nameKey } : null;
+    profileLoaded = Boolean(known);
     profileError = false;
     if (user) {
         if ($('auth-modal').classList.contains('active')) closeSheets();
     } else {
-        // Signed out: the name and status sheets no longer apply.
+        // Signed out (only ever by the person's own choice): forget the remembered name.
+        saveProfile(null, null);
         $('name-modal').classList.remove('active');
-        $('status-modal').classList.remove('active');
+        $('settings-modal').classList.remove('active');
     }
     watchProfile();
     render();
+    if (pendingTap && user && profile) pendingTap.click();
+    pendingTap = null;
 });
 
 // Keep "today" honest: re-check when the tab comes back, and on a slow tick so the board
@@ -776,13 +939,24 @@ setInterval(() => {
 }, 30000);
 
 // ---------------------------------------------------------------------------
-// Service worker (makes the app installable)
+// Service worker (installable, opens without a connection, updates itself quietly)
 // ---------------------------------------------------------------------------
+// A new version downloads in the background and waits. It takes over when the app is in
+// the background or the next time it is opened; the page is never reloaded and nobody is
+// asked to do anything.
 
 if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js', { scope: './' })
-            .catch((err) => console.warn('Service worker not registered:', err));
+        navigator.serviceWorker.register('./sw.js', { scope: './' }).then((reg) => {
+            const applyWhenHidden = () => { if (document.hidden && reg.waiting) reg.waiting.postMessage('activate'); };
+            reg.addEventListener('updatefound', () => {
+                if (reg.installing) reg.installing.addEventListener('statechange', applyWhenHidden);
+            });
+            document.addEventListener('visibilitychange', () => {
+                if (document.hidden) applyWhenHidden(); else reg.update().catch(() => {});
+            });
+            applyWhenHidden();
+        }).catch((err) => console.warn('Service worker not registered:', err));
     });
 }
 
@@ -986,7 +1160,7 @@ function renderOnboard() {
                 btn.className = 'status-btn';
                 btn.dataset.obStatus = status;
                 btn.append(indicator({ status }), text);
-                btn.addEventListener('click', () => openStatusSheet(status));
+                btn.addEventListener('click', () => { ghostOn = status === 'later'; writeStatus(status); });
                 grid.append(btn);
             }
             setCard({ step, n: APP_STEP_OFFSET + 3, total: appTotal, title: 'SET YOUR FIRST STATUS', sub: 'What are you up to today?', visual: grid });
@@ -1093,4 +1267,5 @@ window.addEventListener('appinstalled', () => {
 // No prompt after a few seconds: stop waiting and show the manual steps.
 setTimeout(() => { androidWaited = true; renderOnboard(); }, 4000);
 
-maybeAutoOpenOnboard();
+// First paint: whatever was on the board last time, before any network answer.
+render();
