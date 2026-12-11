@@ -40,7 +40,7 @@ const SUGGEST_STEP = 15;                    // the faded suggestion is the next 
 // Shown in the settings sheet so it is easy to tell which version a phone is running.
 // Bump it (date + a letter) whenever the app's files change; qc/2_ui_test.js checks it
 // is not older than the last commit.
-const BUILD = '2026-12-11a';
+const BUILD = '2026-12-11b';
 // Words of letters / digits / . ' - separated by single spaces (same pattern as the rules).
 const NAME_RE = /^[A-Za-z0-9.'-]+( [A-Za-z0-9.'-]+)*$/;
 const BOARD_KEY = 'skistatus.board';           // last-seen board, painted first on the next launch
@@ -344,8 +344,8 @@ dotBtn.append(dot);
 
 const mineName = document.createElement('span');
 mineName.className = 'user-name';
-// The letters themselves are the "edit my note" target; the empty stretch after a short
-// name still changes the status, like the rest of the row.
+// The whole name cell (the letters and the blank stretch after a short name) is the
+// "edit my note" target, together with the note line under it. The dot changes the status.
 const mineNameText = document.createElement('span');
 mineNameText.className = 'me-name-text';
 mineName.append(mineNameText);
@@ -402,6 +402,10 @@ mineNote.id = 'me-note';
 mineNote.className = 'me-note';
 mineNote.hidden = true;
 const mineNoteText = noteLine('');
+// Shown, fainter than a real note, while you have a status today but no note: it says the
+// line is there to be used. Only ever on your own row.
+const mineNoteHint = noteLine('+ note', 'user-note note-hint');
+mineNoteHint.setAttribute('aria-hidden', 'true');       // the name's label already says "Tap to add a note"
 const noteInput = document.createElement('input');
 noteInput.type = 'text';
 noteInput.id = 'note-input';
@@ -415,7 +419,7 @@ const noteCount = document.createElement('span');       // "27/30", only near th
 noteCount.id = 'note-count';
 noteCount.className = 'note-count';
 noteCount.hidden = true;
-mineNote.append(mineNoteText, noteInput, noteCount);
+mineNote.append(mineNoteText, mineNoteHint, noteInput, noteCount);
 let editingNote = false;
 let noteOpenAtPress = false;    // was the field open when this press on the row began?
 let noteIdeaTimer = null;
@@ -510,15 +514,16 @@ function renderMe(mine) {
     if (showAgo) mineAgo.textContent = formatAgo(mine.updatedAt);
     updateTimeInline(mine && !word && mine.status === 'later' ? mine : null);
 
-    // The note line: the note, or the field while it is being edited. No note and not
-    // editing: no line at all, so the row keeps its height. A note needs a status (it is
-    // stored on today's status), so before the first tap of the day the name is not a
-    // note button yet.
+    // The note line: the note, the field while it is being edited, or a faint "+ note"
+    // when there is a status today but no note yet. A note needs a status (it is stored
+    // on today's status), so before the first tap of the day there is no line at all, the
+    // row keeps its height and the name is not a note button yet.
     if (!mine && editingNote) closeNote(false);
     const note = noteOf(mine);
-    mineNote.hidden = !editingNote && !note;
-    mineNoteText.hidden = editingNote;
+    mineNote.hidden = !mine;
+    mineNoteText.hidden = editingNote || !note;
     mineNoteText.textContent = note;
+    mineNoteHint.hidden = editingNote || Boolean(note);
     noteInput.hidden = !editingNote;
     if (!editingNote) noteCount.hidden = true;
     mineCard.classList.toggle('can-note', Boolean(mine));
@@ -614,7 +619,7 @@ function render() {
     if (live && !boardError) saveBoard(today, todays);
     let message = '';
     if (boardError) message = boardError;
-    else if (!live && cacheDate !== today) message = 'Loading...';      // nothing from today to show yet
+    else if (!live && !earlyLoaded && cacheDate !== today) message = 'Loading...';      // nothing from today to show yet
     else if (todays.length === 0 && !mine) message = 'No one has posted today.';
     boardMessage.textContent = message;
     boardMessage.hidden = !message;
@@ -862,15 +867,20 @@ function cycleStatus() {
     // with it off (`mine` is null then, because yesterday's status does not count).
     setMine(next, null, Boolean(mine && mine.backcountry), SAVE_DELAY_MS);
 }
-// The whole row is the button (the dot is the keyboard / screen-reader handle for it).
-// The time digits, the x and the BC toggle keep their own jobs.
+// The dot changes the status. The name area (the whole name cell, blank stretch included,
+// and the note line under it) opens the note field once there is a status to hang a note
+// on; before that it sets Skiing like the dot. The time digits, the x and the BC toggle
+// keep their own jobs; what is left of the row (the right-hand text, the edges) still
+// changes the status.
+// The strip of the note line that runs under the dot belongs to the dot, not the note.
+const inNoteArea = (e) => Boolean(e.target.closest('.user-name'))
+    || (Boolean(e.target.closest('#me-note')) && e.clientX >= mineName.getBoundingClientRect().left);
 mineCard.addEventListener('click', (e) => {
     if (e.target.closest('#time-inline, #bc-toggle, #note-input')) return;
-    // Your name and your note open the note field (once there is a status to hang it on).
     // A click, not a touch: scrolling the board with a finger on the name never opens it.
     // A tap that closed the field (tapping away saves it) does nothing more.
     if (noteOpenAtPress) { noteOpenAtPress = false; return; }
-    if (e.target.closest('.me-name-text, #me-note .user-note') && myStatusToday()) { openNote(); return; }
+    if (myStatusToday() && inNoteArea(e)) { openNote(); return; }
     cycleStatus();
 });
 // Any touch stops the opening demo.
@@ -1167,6 +1177,32 @@ onValue(ref(db, '.info/serverTimeOffset'), (snapshot) => {
 
 // ".info/connected" is false for a moment on every page load, so only say "offline"
 // if it stays false for a few seconds.
+// The WHY screen's preview must not wait for sign-in to start up. The live listeners above
+// share one connection with Firebase Auth, and that connection is not opened until Auth has
+// finished initialising; on a phone browser Auth first fetches Google's sign-in helper
+// (apis.google.com), which on a slow network takes longer than the preview is willing to
+// wait. /statuses and /names are public, so in a browser tab (never in the installed app)
+// they are also read once over plain HTTPS, with no sign-in involved. Whatever arrives
+// first is shown; the live listeners take over as soon as they deliver, and a failed read
+// here changes nothing.
+let earlyLoaded = false;        // the one-off public read has filled in statuses and names
+if (SITUATION !== 'app') {
+    const publicUrl = (path) => (EMULATOR
+        ? `http://127.0.0.1:9000/${path}.json?ns=${EMULATOR_PROJECT}-default-rtdb`
+        : `${firebaseConfig.databaseURL}/${path}.json`);
+    const read = (path) => fetch(publicUrl(path)).then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))));
+    Promise.all([read('statuses'), read('names')]).then(([s, n]) => {
+        if (statusesLoaded && namesLoaded) return;          // the live board got there first
+        if (!statusesLoaded) {
+            statuses = s && typeof s === 'object' ? s : {};
+            if (pendingEntry && user) statuses = { ...statuses, [user.uid]: { ...pendingEntry, updatedAt: serverNow() } };
+        }
+        if (!namesLoaded) names = n && typeof n === 'object' ? n : {};
+        earlyLoaded = true;
+        render();
+    }).catch(() => { /* the live listeners, the stored copy or the example cover it */ });
+}
+
 let offlineTimer = null;
 onValue(ref(db, '.info/connected'), (snapshot) => {
     clearTimeout(offlineTimer);
@@ -1404,10 +1440,12 @@ function updateWhy() {
     if (!board || whyMode === 'example') return;          // once the example is up it stays (no late jump)
     const today = denverToday();
     const live = statusesLoaded && namesLoaded && !boardError;
-    if (!live && cacheDate !== today) return;             // nothing known yet: the timer decides
+    if (!live && !earlyLoaded && cacheDate !== today) return;      // nothing known yet: the timer decides
     const rows = todaysRows(today);
     if (rows.length) paintWhyReal(board, rows);
-    else if (live) paintWhyExample(board);                // really nobody today
+    // "Really nobody today" is only taken from the live board: the early read has no server
+    // clock yet, so on a phone with the wrong date it could look empty when it is not.
+    else if (live) paintWhyExample(board);
 }
 
 function buildWhy() {

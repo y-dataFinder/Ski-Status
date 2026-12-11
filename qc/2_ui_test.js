@@ -53,7 +53,7 @@ async function setClock(page, date) {
 }
 
 function watchConsole(page, sink) {
-    page.on('console', (m) => { if (m.type() === 'error') sink.push(m.text()); });
+    page.on('console', (m) => { if (m.type() === 'error') sink.push(m.text() + (m.location() && m.location().url && !m.text().includes(m.location().url) ? ` [${m.location().url}]` : '')); });
     page.on('pageerror', (e) => sink.push('pageerror: ' + e.message));
 }
 
@@ -80,15 +80,20 @@ const skipIntro = (context) => context.addInitScript(() => {
     } catch (e) { /* opaque origin */ }
 });
 
-// Tap your own row as "the row": in the name's area but clear of its letters (with a status
-// set, the letters themselves open the note field).
+// Change your own status by one step. Since build 2026-12-11b that is the dot's job: with a
+// status set, the whole name area (blank stretch included) opens the note field instead.
 async function tapRow(page, touch = false) {
+    if (touch) await page.tap('#status-dot'); else await page.click('#status-dot');
+}
+
+// A point in the blank stretch of your own name cell, clear of the letters.
+async function blankNameSpot(page) {
     const spot = await page.evaluate(() => {
         const name = document.querySelector('#me-card .user-name').getBoundingClientRect(), text = document.querySelector('#me-card .me-name-text').getBoundingClientRect();
         return { x: Math.max(text.right + 8, name.right - 4), y: name.top + name.height / 2, room: name.right - text.right };
     });
     if (spot.room < 10) throw new Error('no empty stretch after the name to tap');
-    if (touch) await page.touchscreen.tap(spot.x, spot.y); else await page.mouse.click(spot.x, spot.y);
+    return spot;
 }
 
 // Tap your own dot until it shows the wanted status (it cycles skiing -> later -> working).
@@ -326,7 +331,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     const third = [await dotIs(), await word()];
     await page.waitForTimeout(1500);
     watching = false; await watcher;
-    check('cycle order Skiing -> Later (yellow) -> Working (red), by the dot or the row, each tap showing its word', second.join() === 'later,LATER' && third.join() === 'working,WORKING', `${second} ${third}`);
+    check('cycle order Skiing -> Later (yellow) -> Working (red), by the dot, each tap showing its word', second.join() === 'later,LATER' && third.join() === 'working,WORKING', `${second} ${third}`);
     check('two quick taps = one write: "later" never reached the database, "working" did', seen.has('working') && !seen.has('later'), [...seen].join());
     await page.click('#status-dot');
     check('Working -> Skiing completes the cycle', (await dotIs()) === 'skiing');
@@ -368,7 +373,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     check('changing status KEEPS backcountry on for the rest of the day', st.status === 'later' && st.backcountry === true && (await bc()).on, JSON.stringify(st));
     check('nothing about backcountry is kept on the device', await page.evaluate(() => Object.keys(localStorage).every((k) => !/backcountry|bc/i.test(k))));
     await page.waitForTimeout(1200);
-    const ti = () => page.$eval('#time-inline', (t) => { const r = t.getBoundingClientRect(), h = t.querySelector('#wheel-hour'), m = t.querySelector('#wheel-minute'), row = document.getElementById('me-card').getBoundingClientRect();
+    const ti = () => page.$eval('#time-inline', (t) => { const r = t.getBoundingClientRect(), h = t.querySelector('#wheel-hour'), m = t.querySelector('#wheel-minute'), row = document.getElementById('me-card').getBoundingClientRect(); const nameBox = document.querySelector('#me-card .user-name').getBoundingClientRect();
         const sel = h.querySelector('.selected'), hb = h.getBoundingClientRect(), peek = (el) => { if (!el) return 0; const b = el.getBoundingClientRect(); return Math.max(0, Math.min(b.bottom, hb.bottom) - Math.max(b.top, hb.top)); };
         return { shown: r.width > 0, ghost: t.classList.contains('ghost'), value: t.dataset.value, opacity: Number(getComputedStyle(sel).opacity),
             hour: sel.textContent, minute: m.querySelector('.selected').textContent, tiles: sel.querySelectorAll('.flap-char').length,
@@ -378,7 +383,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
             clear: getComputedStyle(t.querySelector('#time-clear')).visibility === 'visible', roll: [h, m].map((w) => w.classList.contains('roll')).join(),
             above: sel.previousElementSibling.textContent, below: sel.nextElementSibling.textContent, peekAbove: peek(sel.previousElementSibling), peekBelow: peek(sel.nextElementSibling),
             peekOpacity: Number(getComputedStyle(sel.nextElementSibling).opacity), centred: Math.abs((hb.top + hb.bottom) / 2 - (sel.getBoundingClientRect().top + sel.getBoundingClientRect().bottom) / 2) <= 1,
-            oneLine: row.height <= 78 && r.top >= row.top && r.bottom <= row.bottom, rowHeight: row.height, scrollTop: h.scrollTop }; });
+            oneLine: row.height <= 104 && r.top >= row.top && r.bottom <= row.bottom && r.top < nameBox.bottom && r.bottom > nameBox.top, rowHeight: row.height, scrollTop: h.scrollTop }; });
     let t0 = await ti();
     check('Later saves at once with NO time', !('laterTime' in st) && Object.keys(st).length === 5, JSON.stringify(st));
     check('after the roll: stopped, settled on "@ 12:15" (next quarter hour in Jackson), still faded, nothing saved by it', t0.roll === 'false,false' && t0.shown && t0.ghost && t0.value === '12:15' && t0.at
@@ -1034,6 +1039,54 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         check('...and it stays the real board (the 1.5s fallback does not replace it)', (await why(pg)).real);
         await c.close();
     }
+    {   // Google's sign-in helper is slow (a phone on a weak signal): the preview must not wait for it
+        const want = await expectWhy();
+        const c = await browser.newContext({ ...PHONE2X, userAgent: UA_IOS26 });
+        let helperAsked = 0, helperAnswered = 0;
+        await c.route(/apis\.google\.com/, async (r) => { helperAsked++; await new Promise((res) => setTimeout(res, 3000)); helperAnswered++; await r.continue().catch(() => {}); });
+        const pg = await c.newPage();
+        const errs = [];
+        watchConsole(pg, errs);
+        await pg.goto(APP, { waitUntil: 'commit' });      // not 'load': slow web fonts would use up the 1.5s being measured
+        await pg.waitForSelector('#onboard:not([hidden])');
+        const t0 = Date.now();
+        const inTime = await pg.waitForSelector('.ob-sample.real .ob-sample-row', { timeout: 1500 }).then(() => true, () => false);
+        const took = Date.now() - t0;
+        const w = await why(pg);
+        check('iPhone, apis.google.com delayed 3s: the WHY screen shows the REAL board within 1.5s (WHY_WAIT_MS), not the example', inTime && w.real && w.rows === want.rows && w.count === want.count && w.tag === null, `${took}ms ${w.rows}`);
+        check('...and that was while the sign-in helper was still held back (asked for, not yet answered)', helperAsked > 0 && helperAnswered === 0, `${helperAsked}/${helperAnswered}`);
+        await pg.waitForTimeout(2000);
+        check('...and it stays the real board after the 1.5s fallback time has passed', (await why(pg)).real && (await why(pg)).tag === null && !/EXAMPLE|ALEX/.test(await pg.innerText('#onboard')));
+        if (SHOTS) { await pg.evaluate(() => document.fonts.ready); await pg.screenshot({ path: path.join(SHOTS, '45_why_real_board_slow_auth.png') }); }
+        // once sign-in has finished starting, the live board takes over and the preview follows it
+        await ownerPut('statuses/lateuid', { name: 'Aaa Late', status: 'skiing', backcountry: false, date: today, updatedAt: Date.now() });
+        await ownerPut('names/aaa late', 'lateuid');
+        const followed = await pg.waitForFunction(() => [...document.querySelectorAll('.ob-sample-name')].some((e) => e.textContent === 'Aaa Late'), null, { timeout: 15000 }).then(() => true, () => false);
+        check('...then the live board takes over: a new person appears on the preview without a reload', followed && helperAnswered > 0, `${helperAsked}/${helperAnswered}`);
+        check('...with no sign-in and no console errors', !(await pg.evaluate(() => Object.keys(localStorage).some((x) => x.startsWith('firebase:authUser')))) && errs.length === 0, errs.join(' | '));
+        await ownerPut('statuses/lateuid', null);
+        await ownerPut('names/aaa late', null);
+        await c.close();
+
+        // the installed app never makes the extra read (its board is unchanged)
+        const ca = await browser.newContext({ ...PHONE2X, userAgent: UA_IOS26 });
+        await ca.addInitScript(viaNavigatorStandalone);
+        const rest = [];
+        ca.on('request', (q) => { if (/\.json\?/.test(q.url()) && /127\.0\.0\.1:9000/.test(q.url())) rest.push(q.url()); });
+        const pa = await ca.newPage();
+        await pa.goto(APP);
+        await pa.waitForTimeout(1500);
+        check('the installed app does not make the extra public read (only browser tabs do)', rest.length === 0, rest.join(' '));
+        await ca.close();
+        const cb = await browser.newContext({ ...PHONE2X, userAgent: UA_IOS26 });
+        const restB = [];
+        cb.on('request', (q) => { if (/\.json\?/.test(q.url()) && /127\.0\.0\.1:9000/.test(q.url())) restB.push(new URL(q.url()).pathname); });
+        const pb = await cb.newPage();
+        await pb.goto(APP);
+        await pb.waitForTimeout(1000);
+        check('a browser tab reads only the public /statuses and /names that way (never /profiles)', restB.sort().join() === '/names.json,/statuses.json', restB.join(' '));
+        await cb.close();
+    }
     {   // slow or failed read, nothing stored: never wait on the network
         const c = await browser.newContext({ ...PHONE2X, userAgent: UA_IOS26 });
         await c.route(/127\.0\.0\.1:9000/, (r) => r.abort());
@@ -1437,11 +1490,15 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         await pg.reload();
         await pg.waitForSelector('.column .user-card');
         check('page is controlled by the service worker', await pg.evaluate(() => !!navigator.serviceWorker.controller));
+        // The rows can now come from the early public read, before the live board has answered;
+        // only the live board is kept on the device. Wait for today's copy to be kept.
+        await pg.waitForFunction((d) => { try { return JSON.parse(localStorage.getItem('skistatus.board')).date === d; } catch (e) { return false; } }, today, { timeout: 8000 }).catch(() => {});
         await c.setOffline(true);
         await pg.reload().catch(() => {});
         const offlineOk = await pg.waitForSelector('.column .user-card', { timeout: 8000 }).then(() => true, () => false);
         check('no connection at all: the app still opens with the board and own row (shell + SDK from the service worker)', offlineOk
-            && (await boardNames(pg)).includes('Marko') && /^Benny/.test(await pg.textContent('#me-card').catch(() => '')));
+            && (await boardNames(pg)).includes('Marko') && /^Benny/.test(await pg.textContent('#me-card').catch(() => '')),
+            `${offlineOk} | ${(await boardNames(pg)).join()} | ${await pg.textContent('#me-card').catch(() => '')} | ${await pg.evaluate(() => JSON.stringify([document.body.innerText.slice(0, 300), Object.keys(localStorage), document.body.className, location.href])).catch((e) => e.message)}`);
         if (offlineOk) {
             const t0 = Date.now();
             await dotTo(pg, 'later').catch(() => {});
@@ -1529,7 +1586,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         await pg.waitForSelector('#status-dot');
         await pg.waitForSelector('#me-card:not(.demo)');
         await pg.tap('#me-card .user-name');            // skiing
-        await tapRow(pg, true);            // later (clear of the name's letters, which open the note field)
+        await tapRow(pg, true);            // later (the dot: with a status set, the name area opens the note field)
         await pg.waitForFunction(() => document.getElementById('time-inline').getClientRects().length > 0, null, { timeout: 4000 });
         const tcdp = await c.newCDPSession(pg);
         const state = () => pg.$eval('#time-inline', (t) => ({ v: t.dataset.value, ghost: t.classList.contains('ghost'), roll: !!t.querySelector('.roll') }));
@@ -1710,20 +1767,80 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         const uid = await dbGet('names/noter');
         const me = () => pg.evaluate(() => { const n = document.getElementById('me-note'), i = document.getElementById('note-input'), t = n.querySelector('.user-note'), k = document.getElementById('note-count');
             const vis = (e) => !e.hidden && e.getClientRects().length > 0;
-            return { line: vis(n), text: vis(t) ? t.textContent : null, editing: vis(i), focused: document.activeElement === i, value: i.value, placeholder: i.placeholder, max: i.maxLength,
+            const hintEl = n.querySelector('.note-hint');
+            return { line: vis(n), hint: vis(hintEl) ? hintEl.textContent : null, text: vis(t) ? t.textContent : null, editing: vis(i), focused: document.activeElement === i, value: i.value, placeholder: i.placeholder, max: i.maxLength,
                 count: vis(k) ? k.textContent : null, h: Math.round(document.getElementById('me-card').getBoundingClientRect().height),
                 dot: document.querySelector('#status-dot .status-indicator').className.replace('status-indicator ', ''), fontSize: parseFloat(getComputedStyle(i).fontSize) }; });
         const nameText = '#me-card .me-name-text';
         let m = await me();
         const bareHeight = m.h;
-        check('own row with no status and no note: no note line, usual height', !m.line && !m.editing && m.dot === 'none');
+        check('own row with no status and no note: no note line, no "+ note" hint, usual height', !m.line && m.hint === null && !m.editing && m.dot === 'none');
         // decision: a note hangs on today's status, so before a status the name acts like the rest of the row
         await pg.click(nameText);
         await pg.waitForTimeout(200);
         m = await me();
         check('no status yet today: tapping your name sets Skiing like the rest of the row (a note needs a status); no field opens', m.dot === 'skiing' && !m.editing);
         await pg.waitForTimeout(1500);        // the status word goes, the save lands
-        check('...and the row height is unchanged (still no note line)', (await me()).h === bareHeight && (await dbGet(`statuses/${uid}/note`)) === null);
+        check('...and nothing is saved as a note', (await dbGet(`statuses/${uid}/note`)) === null);
+
+        // ---- build 2026-12-11b: the "+ note" hint, and the whole name area as the target
+        m = await me();
+        const hintHeight = m.h;
+        const hint = await pg.evaluate(() => { const h = document.querySelector('#me-note .note-hint'), cs = getComputedStyle(h), name = document.querySelector('#me-card .me-name-text').getBoundingClientRect();
+            const probe = document.createElement('span'); probe.className = 'user-note'; document.body.append(probe); const real = getComputedStyle(probe);
+            const lum = (c) => c.match(/\d+/g).slice(0, 3).reduce((a, b) => a + Number(b), 0);
+            const out = { font: cs.fontFamily === real.fontFamily && cs.fontSize === real.fontSize && cs.letterSpacing === real.letterSpacing, dimmer: lum(cs.color) < lum(real.color), color: cs.color,
+                underName: Math.abs(h.getBoundingClientRect().left - name.left) <= 1 && h.getBoundingClientRect().top >= name.bottom - 6, elsewhere: document.querySelectorAll('.column .note-hint').length };
+            probe.remove(); return out; });
+        check('own row with a status and no note: a faint "+ note" on the note line, under your name', m.hint === '+ note' && m.line && m.text === null && !m.editing && hint.underName, JSON.stringify([m, hint]));
+        check('"+ note" is in the notes\' font and size, and dimmer than a real note', hint.font && hint.dimmer, JSON.stringify(hint));
+        r = await rows();
+        check('only your own row gets the hint: other people\'s rows have none, and a row with no note is still its usual height', hint.elsewhere === 0 && by(r, 'Zoe').note === null && by(r, 'Zoe').h === 54, JSON.stringify(by(r, 'Zoe')));
+        check('your row is one line taller for the hint, and stays inside the screen', hintHeight > bareHeight && hintHeight - bareHeight <= 30 && await pg.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${bareHeight} -> ${hintHeight}`);
+        if (SHOTS) { await pg.waitForTimeout(300); await pg.screenshot({ path: path.join(SHOTS, '45_board_own_no_note.png') }); }
+        await pg.click('#me-note .note-hint');
+        await pg.waitForTimeout(150);
+        m = await me();
+        check('tapping "+ note" opens the field (focused, empty); the hint gives way to it and the row does not change height', m.editing && m.focused && m.value === '' && m.hint === null && m.h === hintHeight && m.dot === 'skiing', JSON.stringify(m));
+        await pg.keyboard.press('Escape');
+        await pg.waitForTimeout(150);
+        check('Escape with nothing typed: the hint is back, nothing saved', (await me()).hint === '+ note' && !(await me()).editing && (await dbGet(`statuses/${uid}/note`)) === null);
+        // the blank stretch after a short name
+        let blank = await blankNameSpot(pg);
+        await pg.mouse.click(blank.x, blank.y);
+        await pg.waitForTimeout(150);
+        m = await me();
+        check('tapping the BLANK part of your name cell (after a short name) opens the note field; the status does not change', m.editing && m.focused && m.dot === 'skiing' && blank.room > 40, JSON.stringify([m, blank]));
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '45_editing_from_blank_area.png') });
+        await pg.keyboard.press('Escape');
+        await pg.waitForTimeout(150);
+        // the blank right-hand end of the note line
+        const lineEnd = await pg.$eval('#me-note', (n) => { const b = n.getBoundingClientRect(); return { x: b.right - 6, y: b.top + b.height / 2 - 1 }; });
+        await pg.mouse.click(lineEnd.x, lineEnd.y);
+        await pg.waitForTimeout(150);
+        check('tapping the blank end of the note line opens the field too', (await me()).editing && (await me()).focused);
+        await pg.keyboard.press('Escape');
+        await pg.waitForTimeout(900);
+        check('none of those taps changed the status', (await dbGet(`statuses/${uid}/status`)) === 'skiing' && (await me()).dot === 'skiing');
+        // the dot keeps its own 44px, right down to its bottom edge and the strip of the note line under it
+        const dotBox = await pg.locator('#status-dot').boundingBox();
+        check('the dot is still a 44px target', dotBox.width >= 44 && dotBox.height >= 44, JSON.stringify(dotBox));
+        await pg.mouse.click(dotBox.x + dotBox.width / 2, dotBox.y + dotBox.height - 1);
+        await pg.waitForTimeout(150);
+        check('a tap on the very bottom edge of the dot changes the status and does not open the field', (await me()).dot === 'later' && !(await me()).editing);
+        await pg.mouse.click(dotBox.x + dotBox.width / 2, dotBox.y + dotBox.height + 6);
+        await pg.waitForTimeout(150);
+        check('...and so does a tap just under the dot (the strip of the note line under the dot belongs to the dot)', (await me()).dot === 'working' && !(await me()).editing);
+        await pg.click('#status-dot');
+        await pg.waitForTimeout(1500);
+        check('back on Skiing, saved once the taps stop', (await dbGet(`statuses/${uid}/status`)) === 'skiing' && (await me()).hint === '+ note');
+        // the right-hand text is not part of the name area
+        const agoBox = await pg.locator('#me-card .last-updated').boundingBox();
+        await pg.mouse.click(agoBox.x + agoBox.width / 2, agoBox.y + agoBox.height / 2);
+        await pg.waitForTimeout(150);
+        check('the right-hand side of the row ("Just now") is not the name area: it does not open the field (it still steps the status, as before)', !(await me()).editing && (await me()).dot === 'later');
+        await dotTo(pg, 'skiing');
+        await pg.waitForTimeout(1500);
 
         // tapping other people's names does nothing new
         await pg.click('.column .user-card .user-name');
@@ -1734,7 +1851,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         await pg.click(nameText);
         await pg.waitForTimeout(150);
         m = await me();
-        check('tap your OWN name (status set): an inline one-line field opens in place of the note line, focused, no sheet or popup', m.editing && m.focused && m.line && m.text === null
+        check('tap your OWN name (status set): an inline one-line field opens in place of the note line, focused, no sheet or popup', m.editing && m.focused && m.line && m.text === null && m.hint === null
             && (await pg.$$('.modal.active')).length === 0 && m.dot === 'skiing', JSON.stringify(m));
         check(`the field: maxlength ${NOTE_MAX}, 16px or bigger (no iPhone zoom), empty, with a faded example as placeholder`, m.max === NOTE_MAX && m.fontSize >= 16 && m.value === '' && m.placeholder === 'tram laps…'
             && await pg.$eval('#note-input', (i) => getComputedStyle(i, '::placeholder').color === 'rgb(92, 92, 92)'), JSON.stringify(m));
@@ -1754,7 +1871,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         const saved = await dbGet(`statuses/${uid}`);
         check('Enter saves: trimmed, single spaces ("tram laps"), stored as `note` on your own status with today\'s Jackson date', !m.editing && m.text === 'tram laps' && saved.note === 'tram laps' && saved.date === today
             && saved.status === 'skiing' && saved.name === 'Noter', JSON.stringify(saved));
-        check('your row is now one line taller, the note under your name', m.h > bareHeight && m.h - bareHeight <= 30 && await pg.evaluate(() => {
+        check('your row has the note under your name where the hint was: no hint now, same height', m.hint === null && m.h === hintHeight && await pg.evaluate(() => {
             const n = document.querySelector('#me-note .user-note').getBoundingClientRect(), name = document.querySelector('#me-card .me-name-text').getBoundingClientRect();
             return n.top >= name.bottom - 6 && Math.abs(n.left - name.left) <= 1; }), `${bareHeight} -> ${m.h}`);
 
@@ -1809,7 +1926,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         check(`your own ${NOTE_MAX}-character note sits on one line at 390px: no wrap, no ellipsis, nothing cut`, await pg.$eval('#me-note .user-note', (n) => n.getBoundingClientRect().height <= 24 && n.scrollWidth <= n.clientWidth
             && n.getBoundingClientRect().right <= document.getElementById('me-card').getBoundingClientRect().right - 4 && getComputedStyle(n).textOverflow === 'clip'));
         check('with notes: no sideways scroll, no console errors so far', await pg.evaluate(() => document.documentElement.scrollWidth <= innerWidth) && errs.length === 0, errs.join(' | '));
-        if (SHOTS) { await pg.waitForTimeout(300); await pg.screenshot({ path: path.join(SHOTS, '44_board_with_notes.png') }); }
+        if (SHOTS) { await pg.waitForTimeout(300); await pg.screenshot({ path: path.join(SHOTS, '44_board_with_notes.png') }); await pg.screenshot({ path: path.join(SHOTS, '45_board_with_notes.png') }); }
 
         // the tap that closes the field does not also change the status
         await pg.click(nameText);
@@ -1845,7 +1962,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         await pg.keyboard.press('Enter');
         await pg.waitForTimeout(600);
         st = await dbGet(`statuses/${uid}`);
-        check('clearing the field deletes the note: no `note` left on the record, the line is gone, the row is back to its usual height', st.note === undefined && st.status === 'working' && !(await me()).line && (await me()).h === bareHeight, JSON.stringify(st));
+        check('clearing the field deletes the note: no `note` left on the record, and the line is back to the "+ note" hint at the same height', st.note === undefined && st.status === 'working' && (await me()).text === null && (await me()).hint === '+ note' && (await me()).h === hintHeight, JSON.stringify(st));
 
         // pasted line breaks become spaces
         await pg.click(nameText);
@@ -1880,6 +1997,25 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         await pg.waitForTimeout(300);
         check('...while a plain finger tap on your name does open it', (await me()).editing);
         await pg.keyboard.press('Escape');
+        await pg.waitForTimeout(200);
+        // the same from the blank part of the name cell, and from the note line
+        for (const [where, at] of [['the blank part of your name cell', await blankNameSpot(pg)],
+            ['your note line', await pg.$eval('#me-note', (n) => { const b = n.getBoundingClientRect(); return { x: b.right - 30, y: b.top + b.height / 2 - 1 }; })]]) {
+            await pg.evaluate(() => window.scrollTo(0, 0));
+            await ncdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: at.x, y: at.y }] });
+            for (let k = 1; k <= 10; k++) { await ncdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: at.x, y: at.y - 12 * k }] }); await pg.waitForTimeout(16); }
+            await ncdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+            await pg.waitForTimeout(400);
+            const scrolled = await pg.evaluate(() => window.scrollY);
+            check(`scrolling with a finger that starts on ${where} does not open the field or change the status`, !(await me()).editing && !(await me()).focused && (await dbGet(`statuses/${uid}/status`)) === 'working', `scrollY ${scrolled}`);
+            await pg.evaluate(() => window.scrollTo(0, 0));
+            await ncdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: at.x, y: at.y }] });
+            await ncdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+            await pg.waitForTimeout(300);
+            check(`...while a plain finger tap on ${where} does open it`, (await me()).editing && (await me()).focused);
+            await pg.keyboard.press('Escape');
+            await pg.waitForTimeout(200);
+        }
         await pg.setViewportSize({ width: 390, height: 844 });
 
         // keyboard access
@@ -1905,7 +2041,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         await pg.click('#status-dot');
         await pg.waitForTimeout(1800);
         st = await dbGet(`statuses/${uid}`);
-        check('the new day\'s first status starts without yesterday\'s note', st.status === 'skiing' && st.date === tomorrow && st.note === undefined && !(await me()).line, JSON.stringify(st));
+        check('the new day\'s first status starts without yesterday\'s note', st.status === 'skiing' && st.date === tomorrow && st.note === undefined && (await me()).text === null && (await me()).hint === '+ note', JSON.stringify(st));
         check('notes: no console errors', errs.filter((e) => !/PERMISSION_DENIED|permission_denied/i.test(e)).length === 0, errs.join(' | '));
         await c.close();
 

@@ -23,11 +23,12 @@ is heading up later (and when).
   `. - '`, single spaces between words. Unique regardless of case, one name per person.
   Asked exactly once per account: it is stored in the database, so a second device
   already has it. Can be changed later ("..." in the footer, "Change name").
-- **Statuses: tap your row.** Your own row is pinned at the top and the whole row is
-  the button (the dot is the keyboard / screen-reader handle). Each tap moves to the
-  next status: Skiing (green) -> Later (yellow) -> Working (red) -> Skiing. With no
-  status today the dot is an empty ring, the right side shows faded split-flap tiles
-  `TAP TO SET`, and the first tap sets Skiing. The row changes at once and the status
+- **Statuses: tap your dot.** Your own row is pinned at the top. Each tap on the dot
+  (a 44px target) moves to the next status: Skiing (green) -> Later (yellow) ->
+  Working (red) -> Skiing. With no status today the dot is an empty ring, the right
+  side shows faded split-flap tiles `TAP TO SET`, and a tap anywhere on the row sets
+  Skiing. Once there is a status, the name area of the row belongs to the note (see
+  below); the right-hand text of the row still steps the status like the dot. The row changes at once and the status
   word (`SKIING` / `LATER` / `WORKING`) flaps on the right for 1.2 s (`WORD_MS`) so
   each tap shows what it did. The save follows 800 ms after the last tap
   (`SAVE_DELAY_MS`), so tapping through writes only the status you stop on.
@@ -59,20 +60,28 @@ is heading up later (and when).
   - *Limit: 32 characters* (`NOTE_MAX` in `app.js`, and the same number in
     `database.rules.json`; change both together). It is what fits on one line of your
     own row on a 375px-wide phone, the narrowest supported (see assumption 15).
-  - *Editing:* tap the letters of your own name, or the note itself. A one-line field
-    opens in place of the note line; there is no popup. Empty, it shows faded examples
+  - *"+ note":* on your own row only, when you have a status today but no note, the
+    note line shows a faint `+ note` (same font and size as a note, dimmer). It is
+    there to say the line can be used; tapping it opens the field. Before your first
+    status of the day there is no hint (the row says `TAP TO SET`; a note needs a
+    status). Other people's rows never show it and keep their usual height.
+  - *Editing:* tap anywhere in the name area of your own row: the name, the blank
+    stretch after a short name, the note or the `+ note` hint, or the blank end of
+    that line. A one-line field opens in place of the note line; there is no popup. Empty, it shows faded examples
     in turn ("tram laps...", "thunder laps...", "sublette...", "apres at the deck...";
     one still example under reduced motion). A tiny counter (`28/32`) appears only
     within 5 characters of the limit. Enter, or tapping away, saves; Escape cancels;
     saving an empty field removes the note. Spaces are trimmed and line breaks become
-    spaces. The field opens on a tap, never on a scroll that starts on your name.
-  - The rest of your row, and your dot, change your status exactly as before. Other
-    people's names do nothing when tapped.
+    spaces. The field opens on a tap, never on a scroll that starts in the name area.
+  - Your dot changes your status exactly as before, and the time digits, the `x` and
+    the BC toggle keep their own jobs. The strip of the note line directly under the
+    dot counts as the dot. Other people's names do nothing when tapped.
   - *Stored* as `note` on your own `/statuses/{uid}` record, with the same Jackson date
     stamp, so it goes each morning with the status. Like backcountry, it stays through
     status and time changes for the rest of that day.
   - A note needs a status to hang on: before your first tap of the day, tapping your
-    name sets Skiing like the rest of the row; from then on it opens the note field.
+    name sets Skiing like the rest of the row; from then on the name area opens the
+    note field.
   - The WHY screen's real-board preview shows notes the same way.
 - **Stays signed in.** Sign-in is kept on the device (`browserLocalPersistence`). The
   app never signs anyone out; "Sign out" is behind "..." and a confirmation. If the
@@ -105,7 +114,10 @@ is heading up later (and when).
     posted: up to three people (skiing first, then later by time, then working) and a
     line such as "4 on the hill today" (skiing + later). It reads the same public
     `/statuses` data, date and name filter as the main board, needs no sign-in, uses
-    the stored copy of today's board at once, and keeps following live changes. When
+    the stored copy of today's board at once, and keeps following live changes. It
+    does not wait for sign-in to start up either: in a browser tab the public
+    `/statuses` and `/names` are also read once over plain HTTPS, alongside the live
+    connection, and whichever answers first is shown (see assumption 18). When
     nobody has posted today, the read fails, or nothing has arrived after 1.5 seconds
     (`WHY_WAIT_MS`), it shows the made-up example instead (dashed frame, EXAMPLE tag,
     ALEX / SAM / JO) and stays on it. Names are written with `textContent`, never as
@@ -224,7 +236,7 @@ Both scripts run only against the emulators and reset the emulator data when the
 
 ```bash
 node qc/1_rules_test.mjs                 # 98 rules checks, no dependencies
-node qc/2_ui_test.js [screenshot-dir]    # 391 browser checks, needs the playwright package
+node qc/2_ui_test.js [screenshot-dir]    # 416 browser checks, needs the playwright package
                                          # and its full Chromium (npx playwright install chromium)
 ```
 
@@ -242,7 +254,7 @@ What they cover:
 - **Browser:** signed-out load with no console errors; 390x844 phone layout with no
   horizontal overflow; tap targets >= 44px; inputs >= 16px; manifest, icons and service
   worker; Google popup sign-in (the emulator's stand-in Google page); in-app browser
-  message; board name validation and uniqueness; tapping the row or the dot (cycle
+  message; board name validation and uniqueness; tapping the dot (cycle
   order, one debounced write, empty ring, TAP TO SET tiles, status word after a tap,
   pressed feedback); the once-a-day dot demo (saves nothing, stops on touch); the backcountry toggle (kept through status
   changes that day, off on a new day); the faded suggested time (own row only, saved only when tapped or
@@ -263,7 +275,13 @@ What they cover:
   flow on each path (iPhone Safari, iPad, in-app browser, Chrome on iPhone, Android
   with and without the install prompt, desktop QR, installed app), its resume,
   dismissal and reopen behaviour, fit at 375x667 and 390x844, and that the QR code
-  decodes to the live address.
+  decodes to the live address; the `+ note` hint (own row only, with a status, dimmer
+  than a note, other rows unchanged); the name area as the note target (blank part of
+  the name cell, blank end of the note line, by mouse and by finger, never on a
+  scroll), with the dot still a 44px status control down to its bottom edge; the WHY
+  preview showing the real board within 1.5 s on an iPhone user agent while
+  `apis.google.com` is held back for 3 s, then following the live board; the extra
+  public read made only in a browser tab, only for `/statuses` and `/names`.
 
 Not covered by automation: a real iPhone or Android device and real Google sign-in.
 In particular, Google sign-in inside an iPhone home-screen app takes a different route
@@ -330,6 +348,25 @@ See SETUP.md for the manual check after cutover.
     with "Couldn't save your status". Publish the rules first, then the site.
 17. **A note is stored as typed** (trimmed, single spaces). There is no word filter;
     anyone signed in can write one, as with names.
+18. **The WHY preview has its own first read of the board.** The live board shares one
+    connection with Firebase Auth, and the SDK does not open it until Auth has
+    finished starting. On an iPhone browser Auth first fetches Google's sign-in
+    helper (`apis.google.com`); on a slow network that took about 1.9 s in testing,
+    longer than the preview's 1.5 s wait, so first-time visitors saw the EXAMPLE
+    board. So a browser tab (never the installed app) also reads `/statuses.json` and
+    `/names.json` from the database's public REST address once at start. It is used
+    only until the live board answers, is never written to the stored copy, and a
+    failure is ignored. It has no server clock, so "nobody has posted today" is still
+    decided only by the live board or the 1.5 s timer; a phone with a wrong date may
+    therefore still see the example. Cost: two small extra downloads per browser-tab
+    visit. Sign-in, its persistence and the installed app's board are unchanged.
+19. **The name area is for the note, the dot is for the status.** With a status set,
+    the name cell (including the blank after a short name) and the note line open the
+    note field; before the first status of the day they set Skiing, and no `+ note`
+    hint shows, because a note is stored on the day's status. The right-hand side of
+    the row (the "5m ago" text) was left stepping the status as it did before. Your
+    own row is one line taller than other people's whenever you have a status, since
+    the note line is always there (note or hint).
 
 ## Customising
 

@@ -228,7 +228,7 @@ h1 {
 }
 
 /* pressed feedback, except while a finger is on the time or the BC toggle */
-.me-card.mine:active:not(:has(.time-inline:active, .bc-toggle:active, .me-note:active, .note-input:focus)):not(.can-note:has(.me-name-text:active)) {
+.me-card.mine:active:not(:has(.time-inline:active, .bc-toggle:active, .me-note:active, .note-input:focus)):not(.can-note:has(.user-name:active)) {
     background-color: #262626;
 }
 
@@ -494,9 +494,20 @@ h1 {
 }
 
 .me-note .user-note {
-    flex: 0 1 auto;                     /* only the words are the tap target, not the blank after them */
+    flex: 1 1 auto;                     /* the whole line is the tap target, blank part included */
     padding-left: 0;
     line-height: 24px;                  /* same height as the field, so opening it moves nothing */
+}
+
+/* "+ note": there is a line here to use. Fainter than a real note (#9a9a9a). */
+.me-note .note-hint {
+    color: #6a6a6a;
+}
+
+/* with a status set, the name area opens the note field: show it as text to edit */
+.me-card.mine.can-note .user-name,
+.me-card.mine.can-note .me-note {
+    cursor: text;
 }
 
 .note-input {
