@@ -80,6 +80,17 @@ const skipIntro = (context) => context.addInitScript(() => {
     } catch (e) { /* opaque origin */ }
 });
 
+// Tap your own row as "the row": in the name's area but clear of its letters (with a status
+// set, the letters themselves open the note field).
+async function tapRow(page, touch = false) {
+    const spot = await page.evaluate(() => {
+        const name = document.querySelector('#me-card .user-name').getBoundingClientRect(), text = document.querySelector('#me-card .me-name-text').getBoundingClientRect();
+        return { x: Math.max(text.right + 8, name.right - 4), y: name.top + name.height / 2, room: name.right - text.right };
+    });
+    if (spot.room < 10) throw new Error('no empty stretch after the name to tap');
+    if (touch) await page.touchscreen.tap(spot.x, spot.y); else await page.mouse.click(spot.x, spot.y);
+}
+
 // Tap your own dot until it shows the wanted status (it cycles skiing -> later -> working).
 async function dotTo(page, want) {
     await page.waitForSelector('#settings-btn', { state: 'visible' });      // sign-in state has loaded
@@ -295,14 +306,15 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         && getComputedStyle(b.querySelector('.status-indicator')).animationName === 'dot-flip'));
     check('the status word SKIING flaps on the right of the row; TAP TO SET and the "ago" text are out of the way', (await word()) === 'SKIING'
         && await page.$eval('#me-card .me-word .flap', (f) => f.classList.contains('flip')) && !(await vis('#me-card .me-hint')) && !(await vis('#me-card .last-updated')));
-    if (SHOTS) { await dsf(2); await page.click('#me-card .user-name'); await page.waitForTimeout(500); await page.screenshot({ path: path.join(SHOTS, '25_status_flap.png') }); await page.click('#me-card .user-name'); await page.click('#me-card .user-name'); await dsf(1); }
+    if (SHOTS) { await dsf(2); await tapRow(page); await page.waitForTimeout(500); await page.screenshot({ path: path.join(SHOTS, '25_status_flap.png') }); await tapRow(page); await tapRow(page); await dsf(1); }
     await page.waitForSelector('#me-card .status-indicator.skiing');
     check('nothing is written yet shortly after the tap (debounce)', (await myStatus()) === null);
     let st = await dbSettles((v) => v.status === 'skiing');
     check('saved by itself about 800ms after the last tap: right shape, no sheet, no Save button', st && st.status === 'skiing' && st.name === 'Ben M.' && st.date === today && st.backcountry === false
         && typeof st.updatedAt === 'number' && Object.keys(st).length === 5 && await noSheet() && !(await page.$('#save-status-btn')), JSON.stringify(st));
     await page.waitForTimeout(WORD_GONE);
-    check('after ~1.2s the word gives way to the normal content ("Just now")', (await word()) === null && /Just now|\dm ago/.test(await page.textContent('#me-card .last-updated')) && await vis('#me-card .last-updated'));
+    check('after ~1.2s the word gives way to the normal content ("Just now")', (await word()) === null && /Just now|\d+[mh] ago/.test(await page.textContent('#me-card .last-updated')) && await vis('#me-card .last-updated'),
+        JSON.stringify([await word(), await page.textContent('#me-card .last-updated'), await vis('#me-card .last-updated'), await dotIs(), await page.$eval('#me-card', (c) => c.innerText)]));
 
     // cycling: skiing -> later -> working -> skiing; only the status you stop on is written
     const seen = new Set();
@@ -310,7 +322,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     const watcher = (async () => { while (watching) { const v = await myStatus(); if (v) seen.add(v.status); await new Promise((r) => setTimeout(r, 60)); } })();
     await page.click('#status-dot');
     const second = [await dotIs(), await word()];
-    await page.click('#me-card .user-name');
+    await tapRow(page);
     const third = [await dotIs(), await word()];
     await page.waitForTimeout(1500);
     watching = false; await watcher;
@@ -629,7 +641,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         && await page.$eval('#status-dot .status-indicator', (d) => d.classList.contains('none')) && !(await page.$eval('#time-inline', (t) => t.getClientRects().length > 0)));
     // first status of the new day: backcountry starts off, although it was on yesterday
     const bcYesterday = (await myStatus()).backcountry;
-    await page.click('#me-card .user-name');
+    await tapRow(page);
     const newDay = await dbSettles((v) => v.date === tomorrow);
     check('new Jackson day: backcountry was on yesterday, the first status of the day starts with it OFF', bcYesterday === true && newDay.date === tomorrow && newDay.status === 'skiing' && newDay.backcountry === false
         && await page.$eval('#bc-toggle', (b) => b.getAttribute('aria-pressed') === 'false'), JSON.stringify(newDay));
@@ -829,8 +841,14 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     const obTargets = (pg) => pg.evaluate(() => [...document.querySelectorAll('#onboard button, #onboard input')].filter((el) => {
         const r = el.getBoundingClientRect(); return r.width > 0 && getComputedStyle(el).visibility === 'visible' && (r.width < 44 || r.height < 44); }).map((el) => el.id || el.className));
     // seenWhy: start past the WHY screen (most checks below are about the screens after it)
-    const newPage = async (options, init, seenWhy = true) => {
+    // noGoogle: on a phone browser Firebase Auth fetches Google's sign-in helper
+    // (apis.google.com) while it starts, and the board's data waits for that. The WHY
+    // preview only waits 1.5s, so on a slow day the real board loses that race to the
+    // internet, not to the app. Tests of the real-board preview refuse that fetch, so they
+    // measure the app and the local emulator only. (No sign-in happens in those tests.)
+    const newPage = async (options, init, seenWhy = true, noGoogle = false) => {
         const c = await browser.newContext(options);
+        if (noGoogle) await c.route(/apis\.google\.com/, (r) => r.abort());
         if (seenWhy) await c.addInitScript(() => { try { if (!localStorage.getItem('skistatus.onboard')) localStorage.setItem('skistatus.onboard', JSON.stringify({ why: true })); } catch (e) { /* opaque origin */ } });
         if (init) await c.addInitScript(init);
         const pg = await c.newPage();
@@ -978,7 +996,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     await ownerPut('statuses', keptStatuses);
     {   // WHY with today's REAL board
         const want = await expectWhy();
-        const { c, pg, errs } = await newPage({ ...PHONE2X, userAgent: UA_IOS26 }, null, false);
+        const { c, pg, errs } = await newPage({ ...PHONE2X, userAgent: UA_IOS26 }, null, false, true);
         await pg.waitForSelector('#onboard:not([hidden])');
         await pg.evaluate(() => document.fonts.ready);
         await pg.waitForSelector('.ob-sample.real .ob-sample-row');
@@ -1002,7 +1020,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         check('the WHY board follows the live board (the new person appeared without a reload)', x.names.includes(evil) && x.real);
         await ownerPut('statuses/xssuid', null);
         await ownerPut(`names/${encodeURIComponent(evil.toLowerCase())}`, null);
-        check('WHY real board: no console errors', errs.length === 0, errs.join(' | '));
+        check('WHY real board: no console errors', errs.filter((e) => !/Failed to load resource|apis\.google\.com/.test(e)).length === 0, errs.join(' | '));
 
         // the stored copy of today's board is used at once, with the database out of reach
         await pg.waitForTimeout(500);
@@ -1021,7 +1039,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         await c.route(/127\.0\.0\.1:9000/, (r) => r.abort());
         await c.routeWebSocket(/127\.0\.0\.1:9000/, (ws) => ws.close());
         const pg = await c.newPage();
-        await pg.goto(APP);
+        await pg.goto(APP, { waitUntil: 'commit' });      // not 'load': slow web fonts would use up the 1.5s being measured
         await pg.waitForSelector('#onboard:not([hidden])');
         const t0 = Date.now();
         const early = await why(pg), k = await card(pg);
@@ -1106,7 +1124,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         await c.close();
     }
     for (const [size, dims] of SIZES) {   // WHY on Android: the button is Chrome's real install prompt
-        const { c, pg, errs } = await newPage({ ...dims, userAgent: UA_ANDROID }, null, false);
+        const { c, pg, errs } = await newPage({ ...dims, userAgent: UA_ANDROID }, null, false, true);
         await pg.waitForSelector('#onboard:not([hidden])');
         await pg.evaluate(() => document.fonts.ready);
         await pg.waitForSelector('.ob-sample-row');
@@ -1124,7 +1142,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
             await pg.click('#ob-primary');
             check('Android WHY with no install prompt from Chrome yet: the button moves on to the install card', (await card(pg)).step === 'android-install' && (await card(pg)).saved.why === true);
         }
-        check(`Android WHY at ${size}px: no console errors`, errs.length === 0, errs.join(' | '));
+        check(`Android WHY at ${size}px: no console errors`, errs.filter((e) => !/Failed to load resource|apis\.google\.com/.test(e)).length === 0, errs.join(' | '));
         await c.close();
     }
     {   // WHY on desktop, and where it must NOT show
@@ -1511,7 +1529,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         await pg.waitForSelector('#status-dot');
         await pg.waitForSelector('#me-card:not(.demo)');
         await pg.tap('#me-card .user-name');            // skiing
-        await pg.tap('#me-card .user-name');            // later
+        await tapRow(pg, true);            // later (clear of the name's letters, which open the note field)
         await pg.waitForFunction(() => document.getElementById('time-inline').getClientRects().length > 0, null, { timeout: 4000 });
         const tcdp = await c.newCDPSession(pg);
         const state = () => pg.$eval('#time-inline', (t) => ({ v: t.dataset.value, ghost: t.classList.contains('ghost'), roll: !!t.querySelector('.roll') }));
@@ -1635,6 +1653,305 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         check('INVITE is not shown over the setup cards', !(await pg.$eval('#invite-btn', (b) => b.getClientRects().length > 0)));
         check('invite: no console errors', errs.length === 0, errs.join(' | '));
         await c.close();
+    }
+
+    // =====================================================================
+    // 14. One-line note under a name
+    // =====================================================================
+    {
+        const appSrc = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+        const NOTE_MAX = Number(appSrc.match(/const NOTE_MAX = (\d+);/)[1]);
+        check('the note limit in the app matches the database rule', RULES.includes(`newData.val().length <= ${NOTE_MAX}"`) && NOTE_MAX >= 20 && NOTE_MAX <= 40, String(NOTE_MAX));
+        const FULL = 'tram laps then thunder till two!'.padEnd(NOTE_MAX, '!').slice(0, NOTE_MAX);     // exactly the limit
+        // other people's notes come from the database
+        await ownerPut('statuses/seed1/note', 'tram laps');
+        await ownerPut('statuses/seed2/note', FULL);
+        await ownerPut('statuses/seed3/note', '<b>desk</b> till 3');
+        const c = await browser.newContext({ ...PHONE, deviceScaleFactor: 2 });
+        await skipIntro(c);
+        await c.addInitScript(() => {       // as the installed app, so sign-in is offered
+            const real = window.matchMedia.bind(window);
+            window.matchMedia = (q) => (/display-mode:\s*standalone/.test(q) ? { matches: true, media: q, addEventListener() {}, removeEventListener() {} } : real(q));
+        });
+        const pg = await c.newPage();
+        const errs = [];
+        watchConsole(pg, errs);
+        await pg.goto(APP);
+        await pg.waitForSelector('.column .user-note');
+        await pg.evaluate(() => document.fonts.ready);
+        // one row of the board, measured
+        const rows = () => pg.$$eval('.column .user-card', (cards) => cards.map((card) => {
+            const n = card.querySelector('.user-note'), name = card.querySelector('.user-name'), cs = n && getComputedStyle(n);
+            return { name: name.textContent, note: n ? n.textContent : null, h: Math.round(card.getBoundingClientRect().height), html: card.querySelectorAll('b, i, script, img').length,
+                under: n ? n.getBoundingClientRect().top >= name.getBoundingClientRect().bottom - 2 : null,
+                alignedWithName: n ? Math.abs((n.getBoundingClientRect().left + parseFloat(cs.paddingLeft)) - name.getBoundingClientRect().left) <= 1 : null,
+                spans: n ? Math.round(n.getBoundingClientRect().right) >= Math.round(card.getBoundingClientRect().right - parseFloat(getComputedStyle(card).paddingRight) - 2) : null,
+                oneLine: n ? n.getBoundingClientRect().height <= 22 : null, fits: n ? n.scrollWidth <= n.clientWidth : null,
+                ellipsis: cs ? cs.textOverflow : null, size: cs ? parseFloat(cs.fontSize) : null, nameSize: parseFloat(getComputedStyle(name).fontSize), color: cs ? cs.color : null };
+        }));
+        let r = await rows();
+        const by = (list, name) => list.find((x) => x.name === name);
+        check('notes show as a second line under the name: Marko "tram laps", Alice, Wolfgang; Zoe has none', by(r, 'Marko').note === 'tram laps' && by(r, 'Marko').under && by(r, 'Wolfgang von Trapp-X').note === FULL && by(r, 'Zoe').note === null, JSON.stringify(r.map((x) => [x.name, x.note])));
+        check('the note is smaller and dimmer than the name, left-aligned with the name (not the dot), and runs the full row width', r.filter((x) => x.note).every((x) => x.size < x.nameSize && x.color === 'rgb(154, 154, 154)' && x.alignedWithName && x.spans), JSON.stringify(by(r, 'Marko')));
+        check('a row with no note keeps its usual height (no empty gap); a row with a note is one line taller', by(r, 'Zoe').h === 54 && by(r, 'Marko').h > by(r, 'Zoe').h && by(r, 'Marko').h - by(r, 'Zoe').h <= 22, `${by(r, 'Zoe').h} vs ${by(r, 'Marko').h}`);
+        check(`a note of exactly ${NOTE_MAX} characters fits on one line at 390px: no wrap, no ellipsis, nothing cut`, by(r, 'Wolfgang von Trapp-X').oneLine && by(r, 'Wolfgang von Trapp-X').fits && by(r, 'Wolfgang von Trapp-X').ellipsis === 'clip', JSON.stringify(by(r, 'Wolfgang von Trapp-X')));
+        check('a note containing <b> shows as plain text (no HTML made from it)', by(r, 'Alice').note === '<b>desk</b> till 3' && by(r, 'Alice').html === 0);
+        check('notes show under any status: skiing (Marko), @time (Wolfgang), working (Alice)', await pg.$$eval('.column .user-card.has-note .status-indicator', (d) => d.map((x) => x.className.replace('status-indicator ', '').split(' ')[0]).sort().join()) === 'later,skiing,working');
+        check('no sideways scroll with notes on the board', await pg.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+
+        // sign in as a new person
+        await pg.click('#me-card');
+        await googleSignIn(pg);
+        await pg.waitForSelector('#name-modal.active');
+        await pg.fill('#name-input', 'Noter');
+        await pg.click('#name-save-btn');
+        await pg.waitForSelector('#status-dot');
+        await pg.waitForSelector('#me-card:not(.demo)');
+        const uid = await dbGet('names/noter');
+        const me = () => pg.evaluate(() => { const n = document.getElementById('me-note'), i = document.getElementById('note-input'), t = n.querySelector('.user-note'), k = document.getElementById('note-count');
+            const vis = (e) => !e.hidden && e.getClientRects().length > 0;
+            return { line: vis(n), text: vis(t) ? t.textContent : null, editing: vis(i), focused: document.activeElement === i, value: i.value, placeholder: i.placeholder, max: i.maxLength,
+                count: vis(k) ? k.textContent : null, h: Math.round(document.getElementById('me-card').getBoundingClientRect().height),
+                dot: document.querySelector('#status-dot .status-indicator').className.replace('status-indicator ', ''), fontSize: parseFloat(getComputedStyle(i).fontSize) }; });
+        const nameText = '#me-card .me-name-text';
+        let m = await me();
+        const bareHeight = m.h;
+        check('own row with no status and no note: no note line, usual height', !m.line && !m.editing && m.dot === 'none');
+        // decision: a note hangs on today's status, so before a status the name acts like the rest of the row
+        await pg.click(nameText);
+        await pg.waitForTimeout(200);
+        m = await me();
+        check('no status yet today: tapping your name sets Skiing like the rest of the row (a note needs a status); no field opens', m.dot === 'skiing' && !m.editing);
+        await pg.waitForTimeout(1500);        // the status word goes, the save lands
+        check('...and the row height is unchanged (still no note line)', (await me()).h === bareHeight && (await dbGet(`statuses/${uid}/note`)) === null);
+
+        // tapping other people's names does nothing new
+        await pg.click('.column .user-card .user-name');
+        await pg.waitForTimeout(200);
+        check('tapping someone else\'s name does nothing', !(await me()).editing && (await pg.$$('.column input')).length === 0 && (await me()).dot === 'skiing');
+
+        // open the field
+        await pg.click(nameText);
+        await pg.waitForTimeout(150);
+        m = await me();
+        check('tap your OWN name (status set): an inline one-line field opens in place of the note line, focused, no sheet or popup', m.editing && m.focused && m.line && m.text === null
+            && (await pg.$$('.modal.active')).length === 0 && m.dot === 'skiing', JSON.stringify(m));
+        check(`the field: maxlength ${NOTE_MAX}, 16px or bigger (no iPhone zoom), empty, with a faded example as placeholder`, m.max === NOTE_MAX && m.fontSize >= 16 && m.value === '' && m.placeholder === 'tram laps…'
+            && await pg.$eval('#note-input', (i) => getComputedStyle(i, '::placeholder').color === 'rgb(92, 92, 92)'), JSON.stringify(m));
+        check('no counter while far from the limit', m.count === null);
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '44_editing_note.png') });
+        const seenIdeas = new Set([m.placeholder]);
+        for (let k = 0; k < 4; k++) { await pg.waitForTimeout(2250); seenIdeas.add((await me()).placeholder); }
+        check('the placeholder cycles through examples (tram laps, thunder laps, sublette, apres at the deck)', seenIdeas.size === 4 && [...seenIdeas].some((x) => /thunder laps/.test(x)) && [...seenIdeas].some((x) => /sublette/.test(x))
+            && [...seenIdeas].some((x) => /après at the deck/.test(x)), [...seenIdeas].join(' | '));
+
+        // type and save with Enter
+        await pg.keyboard.type('  tram   laps  ');
+        check('typing does not change the status', (await me()).dot === 'skiing' && (await me()).value === '  tram   laps  ');
+        await pg.keyboard.press('Enter');
+        await pg.waitForTimeout(600);
+        m = await me();
+        const saved = await dbGet(`statuses/${uid}`);
+        check('Enter saves: trimmed, single spaces ("tram laps"), stored as `note` on your own status with today\'s Jackson date', !m.editing && m.text === 'tram laps' && saved.note === 'tram laps' && saved.date === today
+            && saved.status === 'skiing' && saved.name === 'Noter', JSON.stringify(saved));
+        check('your row is now one line taller, the note under your name', m.h > bareHeight && m.h - bareHeight <= 30 && await pg.evaluate(() => {
+            const n = document.querySelector('#me-note .user-note').getBoundingClientRect(), name = document.querySelector('#me-card .me-name-text').getBoundingClientRect();
+            return n.top >= name.bottom - 6 && Math.abs(n.left - name.left) <= 1; }), `${bareHeight} -> ${m.h}`);
+
+        // the dot still changes status, and the note rides along for the day
+        await pg.click('#status-dot');
+        await pg.waitForTimeout(1800);
+        let st = await dbGet(`statuses/${uid}`);
+        check('tapping your dot still changes the status exactly as before, and the note stays for the day', st.status === 'later' && st.note === 'tram laps' && (await me()).text === 'tram laps' && !(await me()).editing, JSON.stringify(st));
+        await pg.click('#bc-toggle');
+        await pg.waitForTimeout(500);
+        st = await dbGet(`statuses/${uid}`);
+        check('the BC toggle keeps the note too', st.backcountry === true && st.note === 'tram laps');
+        await pg.click('#bc-toggle');
+        await dotTo(pg, 'working');
+        await pg.waitForTimeout(1800);
+        check('the note shows under WORKING as well', (await dbGet(`statuses/${uid}`)).status === 'working' && (await me()).text === 'tram laps');
+
+        // Escape cancels
+        const closedH = (await me()).h;
+        await pg.click('#me-note .user-note');
+        await pg.waitForTimeout(150);
+        m = await me();
+        check('tapping the note itself reopens the field, filled with the note; the row does not change height', m.editing && m.focused && m.value === 'tram laps' && m.h === closedH, `${closedH} -> ${m.h}`);
+        await pg.keyboard.type(' xxxx');
+        await pg.keyboard.press('Escape');
+        await pg.waitForTimeout(500);
+        check('Escape cancels: the note is unchanged', !(await me()).editing && (await me()).text === 'tram laps' && (await dbGet(`statuses/${uid}/note`)) === 'tram laps');
+
+        // near the limit: counter, maxlength
+        await pg.click(nameText);
+        await pg.waitForTimeout(150);
+        await pg.fill('#note-input', '');
+        await pg.keyboard.type('x'.repeat(NOTE_MAX - 6));
+        const far = (await me()).count;
+        await pg.keyboard.type('y');
+        const near = await me();
+        check(`a tiny counter appears only within 5 characters of the limit ("${NOTE_MAX - 5}/${NOTE_MAX}")`, far === null && near.count === `${NOTE_MAX - 5}/${NOTE_MAX}`
+            && await pg.$eval('#note-count', (k) => parseFloat(getComputedStyle(k).fontSize) <= 12), `${far} / ${near.count}`);
+        await pg.fill('#note-input', '');
+        await pg.keyboard.type(FULL.slice(0, NOTE_MAX - 2));
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '44_editing_near_limit.png') });
+        await pg.keyboard.type(FULL.slice(NOTE_MAX - 2) + 'OVERFLOW');
+        m = await me();
+        check(`the field stops at ${NOTE_MAX} characters; the counter reads ${NOTE_MAX}/${NOTE_MAX} and does not cover the text`, m.value === FULL && m.count === `${NOTE_MAX}/${NOTE_MAX}` && await pg.evaluate(() => {
+            const k = document.getElementById('note-count').getBoundingClientRect(), i = document.getElementById('note-input').getBoundingClientRect();
+            return k.bottom <= i.top + 4 && document.getElementById('note-input').scrollWidth <= document.getElementById('note-input').clientWidth; }), JSON.stringify(m));
+        // blur saves
+        await pg.click('h1');
+        await pg.waitForTimeout(600);
+        m = await me();
+        check('tapping away (blur) saves, and the counter goes with the field', !m.editing && m.text === FULL && m.count === null && (await dbGet(`statuses/${uid}/note`)) === FULL);
+        check(`your own ${NOTE_MAX}-character note sits on one line at 390px: no wrap, no ellipsis, nothing cut`, await pg.$eval('#me-note .user-note', (n) => n.getBoundingClientRect().height <= 24 && n.scrollWidth <= n.clientWidth
+            && n.getBoundingClientRect().right <= document.getElementById('me-card').getBoundingClientRect().right - 4 && getComputedStyle(n).textOverflow === 'clip'));
+        check('with notes: no sideways scroll, no console errors so far', await pg.evaluate(() => document.documentElement.scrollWidth <= innerWidth) && errs.length === 0, errs.join(' | '));
+        if (SHOTS) { await pg.waitForTimeout(300); await pg.screenshot({ path: path.join(SHOTS, '44_board_with_notes.png') }); }
+
+        // the tap that closes the field does not also change the status
+        await pg.click(nameText);
+        await pg.waitForTimeout(150);
+        const box = await pg.locator('#me-card').boundingBox();
+        await pg.mouse.click(box.x + box.width - 30, box.y + 14);          // elsewhere on your own row
+        await pg.waitForTimeout(1500);
+        check('tapping elsewhere on your row while editing only closes the field (status unchanged)', !(await me()).editing && (await dbGet(`statuses/${uid}/status`)) === 'working');
+
+        // 375px: the narrowest phone
+        await pg.setViewportSize({ width: 375, height: 667 });
+        await pg.waitForTimeout(300);
+        r = await rows();
+        check(`375px wide: the ${NOTE_MAX}-character note fits on one line on other people's rows and on your own (the limit comes from this width)`, by(r, 'Wolfgang von Trapp-X').oneLine && by(r, 'Wolfgang von Trapp-X').fits
+            && await pg.$eval('#me-note .user-note', (n) => n.getBoundingClientRect().height <= 24 && n.scrollWidth <= n.clientWidth && n.getBoundingClientRect().right <= document.getElementById('me-card').getBoundingClientRect().right - 4)
+            && await pg.evaluate(() => document.documentElement.scrollWidth <= innerWidth), JSON.stringify(by(r, 'Wolfgang von Trapp-X')));
+        const room = await pg.evaluate((max) => { const n = document.querySelector('#me-note .user-note'); const per = n.getBoundingClientRect().width / n.textContent.length;
+            const line = document.getElementById('me-note'); const cs = getComputedStyle(line);
+            return { per, fit: Math.floor((line.getBoundingClientRect().width - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)) / per), max }; }, NOTE_MAX);
+        check(`375px wide: your row has room for ${NOTE_MAX} characters and at most a few more (the limit is not arbitrary)`, room.fit >= NOTE_MAX && room.fit <= NOTE_MAX + 4, JSON.stringify(room));
+        await pg.click(nameText);
+        await pg.waitForTimeout(150);
+        check(`375px wide: all ${NOTE_MAX} characters are visible in the field while editing`, await pg.$eval('#note-input', (i) => i.scrollWidth <= i.clientWidth) && (await me()).value === FULL);
+        await pg.keyboard.press('Escape');
+        await pg.waitForTimeout(300);
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '44_board_375.png') });
+        await pg.setViewportSize({ width: 390, height: 844 });
+
+        // clearing deletes the note
+        await pg.click(nameText);
+        await pg.waitForTimeout(150);
+        await pg.fill('#note-input', '   ');
+        await pg.keyboard.press('Enter');
+        await pg.waitForTimeout(600);
+        st = await dbGet(`statuses/${uid}`);
+        check('clearing the field deletes the note: no `note` left on the record, the line is gone, the row is back to its usual height', st.note === undefined && st.status === 'working' && !(await me()).line && (await me()).h === bareHeight, JSON.stringify(st));
+
+        // pasted line breaks become spaces
+        await pg.click(nameText);
+        await pg.waitForTimeout(150);
+        await pg.evaluate(() => { const i = document.getElementById('note-input'); i.value = 'tram\nlaps\r\nnow'; i.dispatchEvent(new Event('input', { bubbles: true })); });
+        await pg.keyboard.press('Enter');
+        await pg.waitForTimeout(600);
+        check('line breaks never reach the note (one line only)', /^tram ?laps ?now$/.test(await dbGet(`statuses/${uid}/note`)), String(await dbGet(`statuses/${uid}/note`)));
+        const ONE = await dbGet(`statuses/${uid}/note`);
+
+        // real client against the rules: too long is refused by the database, the row recovers
+        const refused = await pg.evaluate(async (u) => {
+            const { getApp } = await import('https://www.gstatic.com/firebasejs/12.19.0/firebase-app.js');
+            const { getDatabase, ref, set } = await import('https://www.gstatic.com/firebasejs/12.19.0/firebase-database.js');
+            try { await set(ref(getDatabase(getApp()), `statuses/${u}/note`), 'z'.repeat(40)); return 'written'; } catch (e) { return String(e.code || e.message); }
+        }, uid).catch((e) => 'threw ' + e.message);
+        check('the database refuses a too-long note from the signed-in client', /PERMISSION_DENIED|permission_denied/i.test(refused) && (await dbGet(`statuses/${uid}/note`)) === ONE, refused);
+
+        // scrolling with a finger on your name must not open the keyboard
+        await pg.setViewportSize({ width: 390, height: 420 });
+        await pg.evaluate(() => window.scrollTo(0, 0));
+        const ncdp = await c.newCDPSession(pg);
+        const nb = await pg.locator(nameText).boundingBox();
+        await ncdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: nb.x + 10, y: nb.y + nb.height / 2 }] });
+        for (let k = 1; k <= 10; k++) { await ncdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: nb.x + 10, y: nb.y + nb.height / 2 - 12 * k }] }); await pg.waitForTimeout(16); }
+        await ncdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await pg.waitForTimeout(400);
+        check('scrolling the page with a finger that starts on your name does not open the field (no accidental keyboard)', !(await me()).editing && !(await me()).focused && (await dbGet(`statuses/${uid}/status`)) === 'working');
+        await pg.evaluate(() => window.scrollTo(0, 0));
+        await ncdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: nb.x + 10, y: nb.y + nb.height / 2 }] });
+        await ncdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await pg.waitForTimeout(300);
+        check('...while a plain finger tap on your name does open it', (await me()).editing);
+        await pg.keyboard.press('Escape');
+        await pg.setViewportSize({ width: 390, height: 844 });
+
+        // keyboard access
+        await pg.focus('#me-card .user-name');
+        await pg.keyboard.press('Enter');
+        await pg.waitForTimeout(150);
+        check('keyboard: Enter on your name opens the field', (await me()).editing && (await me()).focused);
+        await pg.keyboard.press('Escape');
+        await pg.waitForTimeout(200);
+
+        // still signed in after a reload; the note is still there
+        await pg.reload();
+        await pg.waitForSelector('#me-note .user-note');
+        await pg.waitForSelector('#settings-btn', { state: 'visible' });
+        check('after a reload: still signed in, the note still under your name', (await me()).text === ONE && await pg.isVisible('#settings-btn'));
+
+        // a new Jackson day: yesterday's note is gone with the status, and does not come back
+        await pg.waitForFunction(() => localStorage.getItem('skistatus.board') !== null);     // live data is in before the clock moves
+        await setClock(pg, denverInstant(tomorrow, 0, 5));
+        await pg.waitForSelector('#status-dot .status-indicator.none', { timeout: 10000 }).catch(() => {});
+        m = await me();
+        check('next morning: the note has gone with the status (empty ring, no note line)', m.dot === 'none' && !m.line && (await rows()).length === 0, JSON.stringify(m));
+        await pg.click('#status-dot');
+        await pg.waitForTimeout(1800);
+        st = await dbGet(`statuses/${uid}`);
+        check('the new day\'s first status starts without yesterday\'s note', st.status === 'skiing' && st.date === tomorrow && st.note === undefined && !(await me()).line, JSON.stringify(st));
+        check('notes: no console errors', errs.filter((e) => !/PERMISSION_DENIED|permission_denied/i.test(e)).length === 0, errs.join(' | '));
+        await c.close();
+
+        // reduced motion: one still example
+        const cr = await browser.newContext({ ...PHONE, reducedMotion: 'reduce' });
+        await skipIntro(cr);
+        await cr.addInitScript(() => { const real = window.matchMedia.bind(window);
+            window.matchMedia = (q) => (/display-mode:\s*standalone/.test(q) ? { matches: true, media: q, addEventListener() {}, removeEventListener() {} } : real(q)); });
+        const rp = await cr.newPage();
+        await rp.goto(APP);
+        await rp.waitForSelector('#me-card');
+        await rp.click('#me-card');
+        await googleSignIn(rp);
+        await rp.waitForSelector('#name-modal.active');
+        await rp.fill('#name-input', 'Still');
+        await rp.click('#name-save-btn');
+        await rp.waitForSelector('#status-dot');
+        await rp.click('#status-dot');
+        await rp.waitForTimeout(1500);
+        await rp.click('#me-card .me-name-text');
+        await rp.waitForTimeout(150);
+        const p0 = await rp.$eval('#note-input', (i) => i.placeholder);
+        await rp.waitForTimeout(2600);
+        check('reduced motion: the placeholder is one still example', p0 === 'tram laps…' && await rp.$eval('#note-input', (i) => i.placeholder) === p0 && await rp.evaluate(() => document.activeElement.id === 'note-input'));
+        await cr.close();
+
+        // WHY preview shows notes too (only the three seeded people on the board, so all three are shown)
+        const everyone = await dbGet('statuses');
+        await ownerPut('statuses', { seed1: everyone.seed1, seed2: everyone.seed2, seed3: everyone.seed3 });
+        for (const [size, dims] of SIZES) {
+            const w = await newPage({ ...dims, userAgent: UA_IOS26 }, null, false, true);
+            await w.pg.waitForSelector('.ob-sample.real .ob-sample-row');
+            await w.pg.evaluate(() => document.fonts.ready);
+            await w.pg.waitForTimeout(1000);
+            const pr = await w.pg.$$eval('.ob-sample-row', (rs) => rs.map((row) => { const n = row.querySelector('.ob-sample-note'), name = row.querySelector('.ob-sample-name');
+                return { name: name.textContent, note: n ? n.textContent : null, oneLine: n ? n.getBoundingClientRect().height <= 22 : null, fits: n ? n.scrollWidth <= n.clientWidth : null,
+                    under: n ? n.getBoundingClientRect().top >= name.getBoundingClientRect().bottom - 2 : null, ellipsis: n ? getComputedStyle(n).textOverflow : null,
+                    aligned: n ? Math.abs(n.getBoundingClientRect().left + parseFloat(getComputedStyle(n).paddingLeft) - name.getBoundingClientRect().left) <= 1 : null, html: row.querySelectorAll('b').length }; }));
+            const full = pr.find((x) => x.note === FULL);
+            check(`WHY preview at ${size}px: notes show under the names, and the ${NOTE_MAX}-character one fits on one line with no ellipsis`, pr.some((x) => x.note === 'tram laps') && full && full.oneLine && full.fits && full.under && full.aligned
+                && full.ellipsis === 'clip' && pr.every((x) => x.html === 0) && (await card(w.pg)).fits, JSON.stringify(pr));
+            if (SHOTS && size === '390') await w.pg.screenshot({ path: path.join(SHOTS, '44_why_with_notes.png') });
+            await w.c.close();
+        }
+        await ownerPut('statuses', everyone);
+        for (const seed of ['seed1', 'seed2', 'seed3']) await ownerPut(`statuses/${seed}/note`, null);
     }
 
     const ctxAnd = await browser.newContext(PHONE);

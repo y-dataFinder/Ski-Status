@@ -228,7 +228,7 @@ h1 {
 }
 
 /* pressed feedback, except while a finger is on the time or the BC toggle */
-.me-card.mine:active:not(:has(.time-inline:active, .bc-toggle:active)) {
+.me-card.mine:active:not(:has(.time-inline:active, .bc-toggle:active, .me-note:active, .note-input:focus)):not(.can-note:has(.me-name-text:active)) {
     background-color: #262626;
 }
 
@@ -452,6 +452,105 @@ h1 {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+/* The one-line note under a name. One size and spacing everywhere, because the character
+   limit (NOTE_MAX in app.js) is what fits on this line on the narrowest phone. It never
+   wraps and has no ellipsis; `clip` is only a guard for unusually wide characters. */
+.user-note {
+    flex: 0 0 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    padding-left: 38px;                 /* dot (24px) + gap: starts under the name, not the dot */
+    font-family: 'VT323', monospace;
+    font-size: 18px;
+    line-height: 20px;
+    letter-spacing: 0.5px;
+    color: #9a9a9a;
+    text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: clip;
+}
+
+.user-card.has-note {
+    flex-wrap: wrap;
+    row-gap: 0;
+}
+
+.user-card.has-note .user-name {
+    flex: 1 1 0;                        /* the name still shortens with "..." and never wraps the row */
+}
+
+/* your own row: the note line, or the field while editing */
+.me-note {
+    flex: 0 0 100%;
+    min-width: 0;
+    position: relative;
+    display: flex;
+    box-sizing: border-box;
+    padding: 0 0 6px 52px;              /* dot button + gap: starts under your name */
+    margin-top: -6px;
+}
+
+.me-note .user-note {
+    flex: 0 1 auto;                     /* only the words are the tap target, not the blank after them */
+    padding-left: 0;
+    line-height: 24px;                  /* same height as the field, so opening it moves nothing */
+}
+
+.note-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: 100%;
+    box-sizing: border-box;
+    height: 24px;
+    padding: 0;
+    border: none;
+    border-bottom: 1px solid #666666;
+    border-radius: 0;
+    outline: none;
+    background: none;
+    color: #ffffff;
+    font-family: 'VT323', monospace;
+    font-size: 18px;                    /* 16px or more: iPhones zoom the page on smaller fields */
+    line-height: 23px;
+    letter-spacing: 0.5px;
+    user-select: text;
+    -webkit-user-select: text;
+    caret-color: #00ff00;
+}
+
+.note-input:focus {
+    border-bottom-color: #ffffff;
+}
+
+.note-input::placeholder {
+    color: #5c5c5c;
+    opacity: 1;
+}
+
+/* tiny, above the right-hand end of the field, so it never covers what is typed */
+.note-count {
+    position: absolute;
+    right: 0;
+    top: -11px;
+    padding: 0 2px;
+    background-color: #000000;
+    font-size: 12px;
+    line-height: 12px;
+    letter-spacing: 0.5px;
+    color: #ffcc00;
+    pointer-events: none;
+}
+
+.ob-sample-row.has-note {
+    flex-wrap: wrap;
+    row-gap: 0;
+}
+
+.ob-sample-row .ob-sample-note {
+    padding-left: 32px;                 /* the preview's dot (20px) + gap */
 }
 
 .last-updated {
@@ -1247,6 +1346,14 @@ body.ob-open {
     .user-name {
         font-size: 22px;
         letter-spacing: 1px;
+    }
+
+    .user-note {
+        padding-left: 36px;             /* dot + this width's smaller gap */
+    }
+
+    .me-note .user-note {
+        padding-left: 0;
     }
 }
 

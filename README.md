@@ -51,6 +51,29 @@ is heading up later (and when).
     day starts with it off. Nothing about it is kept on the device.
   - On the board a timed row reads `LATER 13:30`; Later with no time shows nothing on
     the right; Skiing and Working show how long ago they were set.
+- **A one-line note under your name** ("tram laps", "thunder till 2").
+  - *On the board:* a second line under the name, smaller and dimmer, starting under
+    the name (not the dot) and running the width of the row. It shows under any status.
+    A row with no note keeps its usual height. The line never wraps and has no
+    ellipsis.
+  - *Limit: 32 characters* (`NOTE_MAX` in `app.js`, and the same number in
+    `database.rules.json`; change both together). It is what fits on one line of your
+    own row on a 375px-wide phone, the narrowest supported (see assumption 15).
+  - *Editing:* tap the letters of your own name, or the note itself. A one-line field
+    opens in place of the note line; there is no popup. Empty, it shows faded examples
+    in turn ("tram laps...", "thunder laps...", "sublette...", "apres at the deck...";
+    one still example under reduced motion). A tiny counter (`28/32`) appears only
+    within 5 characters of the limit. Enter, or tapping away, saves; Escape cancels;
+    saving an empty field removes the note. Spaces are trimmed and line breaks become
+    spaces. The field opens on a tap, never on a scroll that starts on your name.
+  - The rest of your row, and your dot, change your status exactly as before. Other
+    people's names do nothing when tapped.
+  - *Stored* as `note` on your own `/statuses/{uid}` record, with the same Jackson date
+    stamp, so it goes each morning with the status. Like backcountry, it stays through
+    status and time changes for the rest of that day.
+  - A note needs a status to hang on: before your first tap of the day, tapping your
+    name sets Skiing like the rest of the row; from then on it opens the note field.
+  - The WHY screen's real-board preview shows notes the same way.
 - **Stays signed in.** Sign-in is kept on the device (`browserLocalPersistence`). The
   app never signs anyone out; "Sign out" is behind "..." and a confirmation. If the
   connection or a listener drops, what is on screen stays and the app reconnects
@@ -127,13 +150,14 @@ is heading up later (and when).
 
 | Path | Value | Who can read | Who can write |
 |---|---|---|---|
-| `/statuses/{uid}` | `{ name, status, laterTime?, backcountry, date, updatedAt }` | anyone | that user only |
+| `/statuses/{uid}` | `{ name, status, laterTime?, note?, backcountry, date, updatedAt }` | anyone | that user only |
 | `/names/{nameKey}` | `uid` of the owner | anyone | create: as yourself, if free. delete: owner, once their profile no longer uses it |
 | `/profiles/{uid}` | `{ name, nameKey }` | that user only | that user only |
 
 - `status` is `"skiing"`, `"working"` or `"later"`. `laterTime` is `"HH:MM"` (24h) and
   only allowed when status is `later`. `date` is `"YYYY-MM-DD"` in America/Denver.
-  `updatedAt` is the server timestamp.
+  `updatedAt` is the server timestamp. `note` is optional text of 1 to 32 characters;
+  no note means no field.
 - `nameKey` is the name lowercased with `.` replaced by `,` (Realtime Database keys
   cannot contain `.`). Reserving `/names/{nameKey}` is what makes names unique. The
   reservation and the profile are written in one multi-path update, so they succeed or
@@ -199,8 +223,8 @@ site.
 Both scripts run only against the emulators and reset the emulator data when they start.
 
 ```bash
-node qc/1_rules_test.mjs                 # 82 rules checks, no dependencies
-node qc/2_ui_test.js [screenshot-dir]    # 345 browser checks, needs the playwright package
+node qc/1_rules_test.mjs                 # 98 rules checks, no dependencies
+node qc/2_ui_test.js [screenshot-dir]    # 391 browser checks, needs the playwright package
                                          # and its full Chromium (npx playwright install chromium)
 ```
 
@@ -209,6 +233,8 @@ What they cover:
 - **Rules:** public read of `/statuses` and `/names`; profiles private; own-status write
   allowed; writing or deleting someone else's status denied; bad `laterTime`, unknown
   status, bad date, extra fields, missing fields, client-chosen `updatedAt` all denied;
+  a note of 1-32 characters allowed on your own status, and too long, empty, not text,
+  on someone else's record or with no status under it denied;
   name uniqueness (case-insensitive), no posting under someone else's name; cannot free
   a name still in use, hold two names, leave a status under a released name, or orphan
   a name by deleting the profile; sloppy names (`"Bob "`, `"   "`, `"..."`) denied; old
@@ -289,6 +315,21 @@ See SETUP.md for the manual check after cutover.
     three dots and points at neither.
     Chrome's Share position (top right, in the address bar) and the iPad layout rest
     on third-party guides only and should be checked on a real device.
+15. **The note limit is 32 characters, from measurement.** The note is VT323 at 18px
+    with 0.5px letter spacing, which renders at 7.7px per character. On a 375px-wide
+    phone your own row leaves 275px for the note (375, less 16px page padding each
+    side, the row's 2px borders, 4px + 10px padding, and the 52px dot column), which is
+    35 characters. 32 leaves three characters of slack for wider safe-area insets and
+    rounding. Other people's rows have 281px (36 characters). A browser check measures
+    this, so a change of font size or padding that breaks the fit fails the suite.
+    Characters outside the font (emoji, for example) are wider; a note full of them
+    could run past the row and would be clipped at its edge, with no wrap.
+16. **The live database rules must be updated before the note feature is released.**
+    `database.rules.json` in this repo now allows `note`; the rules in the Firebase
+    console still reject it as an unknown field, and a note saved against them fails
+    with "Couldn't save your status". Publish the rules first, then the site.
+17. **A note is stored as typed** (trimmed, single spaces). There is no word filter;
+    anyone signed in can write one, as with names.
 
 ## Customising
 

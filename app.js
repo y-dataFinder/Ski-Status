@@ -40,13 +40,19 @@ const SUGGEST_STEP = 15;                    // the faded suggestion is the next 
 // Shown in the settings sheet so it is easy to tell which version a phone is running.
 // Bump it (date + a letter) whenever the app's files change; qc/2_ui_test.js checks it
 // is not older than the last commit.
-const BUILD = '2026-12-10h';
+const BUILD = '2026-12-11a';
 // Words of letters / digits / . ' - separated by single spaces (same pattern as the rules).
 const NAME_RE = /^[A-Za-z0-9.'-]+( [A-Za-z0-9.'-]+)*$/;
 const BOARD_KEY = 'skistatus.board';           // last-seen board, painted first on the next launch
 const PROFILE_KEY = 'skistatus.profile';       // own board name, so the row shows before the network answers
 const DEMO_KEY = 'skistatus.demoDay';          // Jackson date the "your dot changes" demo last played
 const WORD_MS = 1200;                          // how long the status word shows after a tap
+// The one-line note under a name ("tram laps"). NOTE_MAX is what fits on one line of your
+// own row on the narrowest phone supported (375px wide) in the note's font; the database
+// rule enforces the same number (database.rules.json), so change both together.
+const NOTE_MAX = 32;
+const NOTE_IDEAS = ['tram laps\u2026', 'thunder laps\u2026', 'sublette\u2026', 'apr\u00e8s at the deck\u2026'];
+const NOTE_IDEA_MS = 2200;                     // how long each example shows in the empty field
 const SAVE_DELAY_MS = 800;                     // tapping through statuses saves once, after the last tap
 const ONBOARD_KEY = 'skistatus.onboard';       // guided install/setup: where the person got to
 
@@ -238,6 +244,16 @@ function formatAgo(timestamp) {
 const cleanName = (raw) => String(raw || '').replace(/\s+/g, ' ').trim();
 // Key under /names: lowercased so uniqueness is case-insensitive. "." is not allowed in
 // Realtime Database keys, so it becomes "," (which is not allowed in names, so no clashes).
+// A note as typed -> as stored: one line, single spaces, no more than NOTE_MAX characters.
+const cleanNote = (raw) => String(raw == null ? '' : raw).replace(/\s+/g, ' ').trim().slice(0, NOTE_MAX);
+const noteOf = (entry) => (entry && typeof entry.note === 'string' ? cleanNote(entry.note) : '');
+// The note line of a row. textContent only: notes are other people's typing.
+function noteLine(text, className = 'user-note') {
+    const el = document.createElement('span');
+    el.className = className;
+    el.textContent = text;
+    return el;
+}
 const nameKeyOf = (name) => name.toLowerCase().replace(/\./g, ',');
 
 function suggestName() {
@@ -301,6 +317,11 @@ function userCard(uid, entry, signatures) {
     name.className = 'user-name';
     name.textContent = entry.name;
     card.append(indicator(entry), name, statusDetail(uid, entry, signatures));   // '' appends nothing visible
+    const note = noteOf(entry);
+    if (note) {                                           // no note: the row keeps its usual height
+        card.classList.add('has-note');
+        card.append(noteLine(note));
+    }
     return card;
 }
 
@@ -323,6 +344,11 @@ dotBtn.append(dot);
 
 const mineName = document.createElement('span');
 mineName.className = 'user-name';
+// The letters themselves are the "edit my note" target; the empty stretch after a short
+// name still changes the status, like the rest of the row.
+const mineNameText = document.createElement('span');
+mineNameText.className = 'me-name-text';
+mineName.append(mineNameText);
 
 const bcBtn = document.createElement('button');         // small backcountry switch
 bcBtn.type = 'button';
@@ -370,7 +396,31 @@ clearBtn.setAttribute('aria-label', 'Remove the time');
 clearBtn.textContent = 'x';
 timeInline.append(laterWord, atSign, hourEl, colon, minuteEl, clearBtn);
 
-mineCard.append(dotBtn, mineName, bcBtn, mineHint, mineWord, mineAgo, timeInline);
+// Your note: a second line under your name. Tap your name (or the note) to edit it in place.
+const mineNote = document.createElement('span');
+mineNote.id = 'me-note';
+mineNote.className = 'me-note';
+mineNote.hidden = true;
+const mineNoteText = noteLine('');
+const noteInput = document.createElement('input');
+noteInput.type = 'text';
+noteInput.id = 'note-input';
+noteInput.className = 'note-input';
+noteInput.maxLength = NOTE_MAX;
+noteInput.autocomplete = 'off';
+noteInput.setAttribute('autocapitalize', 'off');
+noteInput.setAttribute('enterkeyhint', 'done');
+noteInput.setAttribute('aria-label', `Your note for today, up to ${NOTE_MAX} characters`);
+const noteCount = document.createElement('span');       // "27/30", only near the limit
+noteCount.id = 'note-count';
+noteCount.className = 'note-count';
+noteCount.hidden = true;
+mineNote.append(mineNoteText, noteInput, noteCount);
+let editingNote = false;
+let noteOpenAtPress = false;    // was the field open when this press on the row began?
+let noteIdeaTimer = null;
+
+mineCard.append(dotBtn, mineName, bcBtn, mineHint, mineWord, mineAgo, timeInline, mineNote);
 
 const STATUS_WORD = { skiing: 'Skiing', working: 'Working', later: 'Later' };
 let dotFlip = false;            // play the flip on the next render (a tap just changed the status)
@@ -429,7 +479,7 @@ function renderMe(mine) {
     }
 
     if (meSlot.firstChild !== mineCard) meSlot.replaceChildren(mineCard);
-    mineName.textContent = mineProfile.name;
+    mineNameText.textContent = mineProfile.name;
 
     // Play the opening demo once the row is really on screen (not behind the setup cards).
     if (!demoTried && authReady && user && !obOpen) { demoTried = true; maybePlayDemo(); }
@@ -459,7 +509,74 @@ function renderMe(mine) {
     mineAgo.hidden = !showAgo;
     if (showAgo) mineAgo.textContent = formatAgo(mine.updatedAt);
     updateTimeInline(mine && !word && mine.status === 'later' ? mine : null);
+
+    // The note line: the note, or the field while it is being edited. No note and not
+    // editing: no line at all, so the row keeps its height. A note needs a status (it is
+    // stored on today's status), so before the first tap of the day the name is not a
+    // note button yet.
+    if (!mine && editingNote) closeNote(false);
+    const note = noteOf(mine);
+    mineNote.hidden = !editingNote && !note;
+    mineNoteText.hidden = editingNote;
+    mineNoteText.textContent = note;
+    noteInput.hidden = !editingNote;
+    if (!editingNote) noteCount.hidden = true;
+    mineCard.classList.toggle('can-note', Boolean(mine));
+    if (mine) {
+        mineName.tabIndex = 0;
+        mineName.setAttribute('role', 'button');
+        mineName.setAttribute('aria-label', `${mineProfile.name}. ${note ? `Your note: ${note}. Tap to change it` : 'Tap to add a note'}`);
+    } else {
+        mineName.removeAttribute('tabindex');
+        mineName.removeAttribute('role');
+        mineName.removeAttribute('aria-label');
+    }
 }
+
+// ---- Editing your note, in place ------------------------------------------------------
+function refreshNoteCount() {
+    const used = noteInput.value.length;
+    noteCount.hidden = used < NOTE_MAX - 5;
+    noteCount.textContent = `${used}/${NOTE_MAX}`;
+}
+function openNote() {
+    const mine = myStatusToday();
+    if (!mine || editingNote) return;
+    stopDemo();
+    editingNote = true;
+    noteInput.value = noteOf(mine);
+    refreshNoteCount();
+    // The empty field shows examples, one after another (one, still, under reduced motion).
+    let idea = 0;
+    noteInput.placeholder = NOTE_IDEAS[0];
+    clearInterval(noteIdeaTimer);
+    if (!reducedMotion) noteIdeaTimer = setInterval(() => { idea = (idea + 1) % NOTE_IDEAS.length; noteInput.placeholder = NOTE_IDEAS[idea]; }, NOTE_IDEA_MS);
+    render();
+    noteInput.focus();                                    // inside the tap, so the phone keyboard opens
+}
+// save: true = keep what was typed (Enter, or tapping away); false = throw it away (Escape).
+function closeNote(save) {
+    if (!editingNote) return;
+    editingNote = false;
+    clearInterval(noteIdeaTimer);
+    const mine = myStatusToday();
+    const typed = cleanNote(noteInput.value);
+    if (document.activeElement === noteInput) noteInput.blur();
+    if (save && mine && typed !== noteOf(mine)) setMine(mine.status, mine.laterTime || null, Boolean(mine.backcountry), 0, typed);   // '' removes the note
+    else render();
+}
+noteInput.addEventListener('input', () => {
+    if (/[\r\n]/.test(noteInput.value)) noteInput.value = noteInput.value.replace(/[\r\n]+/g, ' ');     // pasted line breaks
+    refreshNoteCount();
+});
+noteInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); closeNote(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeNote(false); }
+});
+noteInput.addEventListener('blur', () => closeNote(true));
+mineName.addEventListener('keydown', (e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && myStatusToday()) { e.preventDefault(); openNote(); }
+});
 
 const validToday = ([, s], today) => s && typeof s === 'object' && s.date === today && typeof s.name === 'string' && STATUSES.includes(s.status);
 // [uid, status] pairs that belong on today's board (also used by the WHY screen's preview).
@@ -686,12 +803,17 @@ let ghostWasShowing = false;    // was the faded suggestion on screen at the las
 // Change your own status. The row and board show it at once. The save to Firebase
 // follows after `delay` ms, so tapping the dot through several statuses saves only the
 // one you stop on.
-function setMine(status, laterTime = null, backcountry = false, delay = 0) {
+// `note`: leave out to keep today's note as it is; pass text to set it, '' to remove it.
+function setMine(status, laterTime = null, backcountry = false, delay = 0, note) {
     if (!user || !profile) return;
     const uid = user.uid;
+    // The note lasts the day, like backcountry: it rides along with every status change.
+    // A new day's first status starts without one (yesterday's status does not count).
+    const keptNote = note === undefined ? noteOf(myStatusToday()) : cleanNote(note);
     if (!pendingEntry) pendingRevert = statuses[uid];
     pendingEntry = { name: profile.name, status, backcountry, date: denverToday() };
     if (status === 'later' && laterTime) pendingEntry.laterTime = laterTime;
+    if (keptNote) pendingEntry.note = keptNote;
     statuses = { ...statuses, [uid]: { ...pendingEntry, updatedAt: serverNow() } };
     clearTimeout(writeTimer);
     if (delay) writeTimer = setTimeout(flushWrite, delay); else flushWrite();
@@ -743,11 +865,18 @@ function cycleStatus() {
 // The whole row is the button (the dot is the keyboard / screen-reader handle for it).
 // The time digits, the x and the BC toggle keep their own jobs.
 mineCard.addEventListener('click', (e) => {
-    if (e.target.closest('#time-inline, #bc-toggle')) return;
+    if (e.target.closest('#time-inline, #bc-toggle, #note-input')) return;
+    // Your name and your note open the note field (once there is a status to hang it on).
+    // A click, not a touch: scrolling the board with a finger on the name never opens it.
+    // A tap that closed the field (tapping away saves it) does nothing more.
+    if (noteOpenAtPress) { noteOpenAtPress = false; return; }
+    if (e.target.closest('.me-name-text, #me-note .user-note') && myStatusToday()) { openNote(); return; }
     cycleStatus();
 });
 // Any touch stops the opening demo.
 mineCard.addEventListener('pointerdown', stopDemo, { passive: true });
+// Noted on the way down (capture), before the field loses focus and closes itself.
+mineCard.addEventListener('pointerdown', (e) => { noteOpenAtPress = editingNote && e.target !== noteInput; }, { capture: true, passive: true });
 
 bcBtn.addEventListener('click', () => {
     const mine = myStatusToday();
@@ -1228,13 +1357,14 @@ let whyMode = '';               // what the WHY board is showing: '' (undecided)
 let whyShown = '';              // the rows painted, to skip repaints that change nothing
 let whyTimer = null;
 
-function whyRow(status, name, text, backcountry) {
+function whyRow(status, name, text, backcountry, note = '') {
     const row = document.createElement('div');
     row.className = 'ob-sample-row';
     const who = document.createElement('span');
     who.className = 'ob-sample-name';
     who.textContent = name;                               // people type their own names: text only, never HTML
     row.append(indicator({ status, backcountry }), who, flap(text, true));     // the tiles flip once, then stay still
+    if (note) { row.classList.add('has-note'); row.append(noteLine(note, 'user-note ob-sample-note')); }
     return row;
 }
 
@@ -1255,7 +1385,7 @@ function paintWhyReal(board, rows) {
         || (time(a) || '99').localeCompare(time(b) || '99') || a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
     const onHill = sorted.filter((s) => s.status !== 'working').length;
     const top = sorted.slice(0, 3);
-    const shown = JSON.stringify([top.map((s) => [s.name, signatureOf(s)]), onHill]);
+    const shown = JSON.stringify([top.map((s) => [s.name, signatureOf(s), noteOf(s)]), onHill]);
     if (whyMode === 'real' && shown === whyShown) return;
     whyMode = 'real';
     whyShown = shown;
@@ -1265,7 +1395,7 @@ function paintWhyReal(board, rows) {
     count.className = 'ob-sample-count';
     count.textContent = onHill > 0 ? `${onHill} on the hill today` : 'Nobody on the hill yet today';
     board.replaceChildren(...top.map((s) => whyRow(s.status, s.name,
-        s.status === 'later' ? (time(s) ? `@ ${time(s)}` : 'LATER') : s.status.toUpperCase(), s.backcountry)), count);
+        s.status === 'later' ? (time(s) ? `@ ${time(s)}` : 'LATER') : s.status.toUpperCase(), s.backcountry, noteOf(s))), count);
 }
 
 // Called when the WHY card is built and again whenever board data arrives.

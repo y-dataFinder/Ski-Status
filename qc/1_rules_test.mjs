@@ -105,6 +105,23 @@ check('non-boolean backcountry denied', denied(await db('PUT', `statuses/${a.uid
 check('extra field denied', denied(await db('PUT', `statuses/${a.uid}`, status('Ben', { token: 'abc' }), a.token)));
 check('missing field (no date) denied', denied(await db('PUT', `statuses/${a.uid}`, { name: 'Ben', status: 'skiing', backcountry: false, updatedAt: TS }, a.token)));
 check('client-chosen updatedAt denied', denied(await db('PUT', `statuses/${a.uid}`, status('Ben', { updatedAt: 12345 }), a.token)));
+// ---- the one-line note (1..32 characters, on the owner's own status)
+check('A writes a status with a note', ok(await db('PUT', `statuses/${a.uid}`, status('Ben', { note: 'tram laps' }), a.token)));
+check('note of exactly 32 characters ok', ok(await db('PUT', `statuses/${a.uid}`, status('Ben', { note: 'x'.repeat(32) }), a.token)));
+check('note under later + time ok', ok(await db('PUT', `statuses/${a.uid}`, status('Ben', { status: 'later', laterTime: '13:30', note: 'thunder till 2' }), a.token)));
+check('note under working ok', ok(await db('PUT', `statuses/${a.uid}`, status('Ben', { status: 'working', note: 'desk till 3' }), a.token)));
+check('33-character note denied', denied(await db('PUT', `statuses/${a.uid}`, status('Ben', { note: 'x'.repeat(33) }), a.token)));
+check('empty note denied (no note = no field)', denied(await db('PUT', `statuses/${a.uid}`, status('Ben', { note: '' }), a.token)));
+check('note as number denied', denied(await db('PUT', `statuses/${a.uid}`, status('Ben', { note: 42 }), a.token)));
+check('note as boolean denied', denied(await db('PUT', `statuses/${a.uid}`, status('Ben', { note: true }), a.token)));
+check('note as object denied', denied(await db('PUT', `statuses/${a.uid}`, status('Ben', { note: { a: 'b' } }), a.token)));
+check('B cannot write a note onto A status', denied(await db('PUT', `statuses/${a.uid}/note`, 'hacked', b.token)));
+check('B cannot replace A status to add a note', denied(await db('PUT', `statuses/${a.uid}`, status('Ben', { note: 'hacked' }), b.token)));
+check('unauthenticated cannot write a note', denied(await db('PUT', `statuses/${a.uid}/note`, 'anon')));
+check('a note with no status under it denied', denied(await db('PUT', `statuses/${b.uid}/note`, 'no status yet', b.token)));
+check('note with a bad date denied (same date rule)', denied(await db('PUT', `statuses/${a.uid}`, status('Ben', { note: 'tram laps', date: '12/10/2026' }), a.token)));
+check('A status still carries the last good note', (await db('GET', `statuses/${a.uid}/note`)).json === 'desk till 3');
+check('A can remove the note by saving the status without it', ok(await db('PUT', `statuses/${a.uid}`, status('Ben'), a.token)) && (await db('GET', `statuses/${a.uid}/note`)).json === null);
 check('A can delete own status', ok(await db('DELETE', `statuses/${a.uid}`, undefined, a.token)));
 
 // ---- attacks found in review (A = "Ben" with no status, B = "Marko")
