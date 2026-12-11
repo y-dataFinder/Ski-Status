@@ -64,3 +64,4 @@
 2026-12-11 | CLAUDE | status-note | Defaults pending Ben's word: tap your own name to edit inline with rotating faded examples; note resets daily with the status; shows under any status; plain text, length enforced in rules | Matches inline-edit pattern and daily reset; Ben didn't object | app.js
 2026-12-11 | BEN | status-note | Add faint "+ note" hint under your own name when you have no note; whole name area opens the note editor (status changes stay on the dot) | Builder found no discoverability cue and a small tap target | app.js
 2026-12-11 | BEN | onboarding | WHY real-board preview reads /statuses without waiting for Firebase Auth startup | On slow iPhone networks the auth helper fetch (~1.9 s) made first-time visitors see the EXAMPLE board | app.js
+2026-12-11 | BEN | hosting | Keep the GitHub Pages URL for now; move to Firebase Hosting (skistatus.web.app) not now | Not a priority today; cost of moving grows with each install | DECISIONS.md
