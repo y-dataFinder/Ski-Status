@@ -737,43 +737,42 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     const UA_IOS26 = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1';
     const UA_IOS17 = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
     const UA_IOS_NOVERSION = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Safari/604.1';
-    // The iPhone HOW card: the one big instruction, the small later steps, the big arrow, the quiet links.
+    // The iPhone HOW card: the one big line, the icons to look for, where, the dim last step, the quiet links.
     const how = (pg) => pg.evaluate(() => {
         const w = document.querySelector('.ob-how');
         if (!w) return null;
-        const box = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height }; };
-        const s1 = w.querySelector('.ob-step1');
-        const text = w.querySelector('.ob-step1-text').getBoundingClientRect();
-        const p = w.querySelector('.ob-point'), head = box(p.querySelector('.ob-point-head')), line = box(p.querySelector('.ob-point-line'));
-        const dots = w.querySelector('.ob-safari-dots'), added = document.getElementById('ob-added'), exit = document.getElementById('ob-exit');
-        const hits = (a, b) => a.l < b.r && a.r > b.l && a.t < b.b && a.b > b.t;
-        const all = { l: Math.min(head.l, line.l), t: Math.min(head.t, line.t), r: Math.max(head.r, line.r), b: Math.max(head.b, line.b) };
+        const lead = w.querySelector('.ob-lead'), look = w.querySelector('.ob-look'), icons = w.querySelector('.ob-icons'), where = w.querySelector('.ob-where'), then = w.querySelector('.ob-then');
+        const share = icons.querySelector('.ob-share-glyph'), dots = icons.querySelector('.ob-safari-dots'), or = icons.querySelector('.ob-or');
+        const added = document.getElementById('ob-added');
         const texts = [...document.querySelectorAll('#onboard *')].filter((e) => e.children.length === 0 && e.textContent.trim() && e.getClientRects().length > 0 && !e.closest('.sr-only'));
-        return { step1: s1.textContent.replace(/\s+/g, ' ').trim(), step1Size: parseFloat(getComputedStyle(s1).fontSize), oneLine: text.height < parseFloat(getComputedStyle(s1).fontSize) * 1.8,
-            biggestText: Math.max(...texts.filter((e) => !s1.contains(e) && e !== s1).map((e) => parseFloat(getComputedStyle(e).fontSize))),
-            later: [...w.querySelectorAll('.ob-steps li')].map((li) => li.textContent.trim()).join('|'), laterSize: parseFloat(getComputedStyle(w.querySelector('.ob-steps')).fontSize),
-            lowest: w.querySelector('.ob-steps').getBoundingClientRect().bottom, half: innerHeight / 2,
+        const size = (e) => parseFloat(getComputedStyle(e).fontSize);
+        return { lead: lead.textContent, leadSize: size(lead), leadLines: Math.round(lead.getBoundingClientRect().height / (size(lead) * 1.15)),
+            biggestOther: Math.max(...texts.filter((e) => e !== lead).map(size)),
+            share: share ? { w: share.getBoundingClientRect().width, border: getComputedStyle(share).borderTopWidth, bg: getComputedStyle(share).backgroundColor } : null,
             dots: dots ? { bg: getComputedStyle(dots).backgroundColor, radius: getComputedStyle(dots).borderTopLeftRadius, border: getComputedStyle(dots).borderTopWidth, w: dots.getBoundingClientRect().width,
                 fill: getComputedStyle(dots.querySelector('svg')).color } : null,
-            shareGlyph: !!w.querySelector('.ob-step1 .ob-share-glyph svg'),
-            one: w.querySelector('.ob-step1-n') ? { text: w.querySelector('.ob-step1-n').textContent, size: parseFloat(getComputedStyle(w.querySelector('.ob-step1-n')).fontSize), first: s1.textContent.trim().startsWith('1') } : null,
-            way: w.querySelector('.ob-step1 .ob-way') ? { up: w.querySelector('.ob-way').classList.contains('up'), last: w.querySelector('.ob-step1-text').lastElementChild.classList.contains('ob-way'), h: w.querySelector('.ob-way').getBoundingClientRect().height } : null,
-            then: w.querySelector('.ob-then') ? { text: w.querySelector('.ob-then').textContent, size: parseFloat(getComputedStyle(w.querySelector('.ob-then')).fontSize), opacity: Number(getComputedStyle(w.querySelector('.ob-then')).opacity),
-                above: w.querySelector('.ob-then').getBoundingClientRect().bottom <= w.querySelector('.ob-steps').getBoundingClientRect().top + 1 } : null,
-            laterOpacity: Number(getComputedStyle(w.querySelector('.ob-steps')).opacity), laterRows: [...w.querySelectorAll('.ob-steps li')].every((li) => getComputedStyle(li).backgroundColor === 'rgba(0, 0, 0, 0)' && parseFloat(getComputedStyle(li).borderBottomWidth) === 0),
+            or: or ? or.textContent : null,
+            sideBySide: !!dots && Math.abs((share.getBoundingClientRect().top + share.getBoundingClientRect().bottom) - (dots.getBoundingClientRect().top + dots.getBoundingClientRect().bottom)) < 8
+                && share.getBoundingClientRect().right < dots.getBoundingClientRect().left,
+            where: where.textContent, whereSize: size(where), whereUnderIcons: where.getBoundingClientRect().top >= icons.getBoundingClientRect().bottom,
+            then: then.textContent.replace(/\s+/g, ' ').trim(), thenSize: size(then), thenOpacity: Number(getComputedStyle(then).opacity), thenIcon: !!then.querySelector('svg'),
+            order: lead.getBoundingClientRect().bottom <= icons.getBoundingClientRect().top && where.getBoundingClientRect().bottom <= then.getBoundingClientRect().top,
+            lowest: then.getBoundingClientRect().bottom, half: innerHeight / 2,
             tappable: w.querySelectorAll('button, a, [role=button], [tabindex], [onclick]').length, boxes: [...w.querySelectorAll('*')].filter((e) => parseFloat(getComputedStyle(e).borderTopWidth) > 0).length,
-            pe: getComputedStyle(w).pointerEvents, cursor: getComputedStyle(s1).cursor,
-            point: { cls: p.className, anim: getComputedStyle(p).animationName, dur: getComputedStyle(p).animationDuration, stroke: parseFloat(getComputedStyle(p.querySelector('.ob-point-line path')).strokeWidth),
-                head, line, headFromRight: innerWidth - (head.l + head.r) / 2, headFromBottom: innerHeight - head.b, headFromTop: head.t, headMid: Math.abs((head.l + head.r) / 2 - innerWidth / 2),
-                startsAtText: line.l >= text.right - 60 && line.l <= text.right + 30, textMidY: text.top + text.height / 2, textTop: text.top, len: Math.max(line.h, line.w),
-                overLinks: hits(all, box(added)) || hits(all, box(exit)), overSteps: hits(all, box(w.querySelector('.ob-steps'))) },
-            added: { text: added.textContent, size: parseFloat(getComputedStyle(added).fontSize), color: getComputedStyle(added).color, top: added.getBoundingClientRect().top },
-            titleSize: parseFloat(getComputedStyle(document.getElementById('ob-title')).fontSize),
-            topBar: document.querySelector('.ob-top').getClientRects().length > 0, smallArrow: document.getElementById('ob-arrow').getClientRects().length > 0,
+            cursor: getComputedStyle(lead).cursor,
+            pulse: { on: look.classList.contains('pulse'), anim: getComputedStyle(look).animationName, color: getComputedStyle(icons).color, whereColor: getComputedStyle(where).color },
+            tops: [lead, icons, where, then].map((e) => e.getBoundingClientRect().top).join(),
+            added: { text: added.textContent, size: size(added), color: getComputedStyle(added).color, top: added.getBoundingClientRect().top },
+            titleSize: size(document.getElementById('ob-title')),
+            topBar: document.querySelector('.ob-top').getClientRects().length > 0,
             page: document.getElementById('onboard').innerText,
-            moving: document.getAnimations().filter((x) => x.animationName !== 'ob-point' && x.playState === 'running').length,
-            old: document.querySelectorAll('.sim, .ob-demo, .ob-how-step, .ob-how-icon, .ob-how-note, .ob-next').length };
+            moving: document.getAnimations().filter((x) => x.playState === 'running').length,
+            // no arrow of any kind, and none of the earlier designs' parts
+            arrows: document.querySelectorAll('.ob-point, .ob-point-line, .ob-point-head, .ob-way, .ob-there').length + (document.getElementById('ob-arrow').getClientRects().length > 0 ? 1 : 0),
+            old: document.querySelectorAll('.sim, .ob-demo, .ob-how-step, .ob-how-icon, .ob-how-note, .ob-next, .ob-step1, .ob-steps').length };
     });
+    const LEAD = "Share this page like you're texting it to a friend";
+    const calmLook = (d) => !d.pulse.on && d.pulse.anim === 'none' && d.pulse.color === 'rgb(255, 255, 255)';
     // The WHY card: sample board and pitch.
     const why = (pg) => pg.evaluate(() => {
         const w = document.querySelector('.ob-why');
@@ -856,17 +855,18 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         check('iPhone Safari first visit: install flow takes over the whole screen before the board', k.open && k.covers && k.step === 'ios-install');
         check('no "N OF M" step counter anywhere on the card', !k.counter);
         let d = await how(pg);
-        check('older Safari (Version/18): ONE dominant instruction "Tap Share below" with a bare Share glyph, then a small "2 Add to Home Screen"', d.step1 === '1 Tap Share below' && d.shareGlyph && !d.dots
-            && d.later === '2Add to Home Screen' && d.step1Size >= 28 && d.step1Size > d.biggestText && d.laterSize <= 20 && d.oneLine, JSON.stringify(d));
+        check('older Safari (Version/18): ONE dominant line "Share this page like you\'re texting it to a friend", the biggest text on the screen', d.lead === LEAD && d.leadSize >= 30 && d.leadSize > d.biggestOther && d.leadLines <= 3, JSON.stringify([d.lead, d.leadSize, d.biggestOther, d.leadLines]));
+        check('under it both icons Share may appear as, side by side: Share "or" the three dots, with a small "at the bottom of Safari"', d.share && d.dots && d.or === 'or' && d.sideBySide && d.where === 'at the bottom of Safari'
+            && d.whereSize <= 20 && d.whereUnderIcons && d.order, JSON.stringify([d.or, d.where, d.sideBySide]));
+        check('then a dim "then tap Add to Home Screen"', d.then === 'then tap Add to Home Screen' && d.thenSize <= 20 && Math.abs(d.thenOpacity - 0.45) < 0.06 && d.thenIcon, JSON.stringify([d.then, d.thenOpacity]));
         check('nothing on the card competes: no I DID IT button, no Back, the title is a small grey label, old notes gone', k.primary === null && !k.back && !d.topBar && d.titleSize <= 18
-            && !/No three dots|Open as Web App|I DID IT/i.test(d.page) && d.old === 0 && !d.smallArrow, d.page);
-        check('the step graphics do not look tappable: no boxes, no buttons, plain cursor', d.tappable === 0 && d.boxes === 0 && d.cursor === 'default', JSON.stringify([d.tappable, d.boxes, d.pe, d.cursor]));
-        await pg.mouse.click(187, d.point.textMidY);
-        await pg.mouse.click(120, d.lowest - 10);
-        check('tapping the instruction or the steps navigates nowhere', (await card(pg)).step === 'ios-install' && JSON.stringify((await card(pg)).saved) === JSON.stringify(k.saved));
-        check('a big bold arrow points straight down to the bottom centre, where Share sits in older Safari; slow bounce', d.point.cls === 'ob-point bottom' && d.point.anim === 'ob-point' && d.point.dur === '2.4s'
-            && d.point.stroke >= 8 && d.point.head.w >= 50 && d.point.len >= 100 && d.point.headMid < 6 && d.point.headFromBottom < 30 && !d.point.overLinks && !d.point.overSteps, JSON.stringify(d.point));
-        check('the steps sit in the top half of the screen (the share sheet covers the bottom half)', d.lowest <= d.half, `${d.lowest} vs ${d.half}`);
+            && !/No three dots|Open as Web App|I DID IT/i.test(d.page) && d.old === 0, d.page);
+        check('there is NO arrow anywhere on the card, and nothing moves', d.arrows === 0 && d.moving === 0 && calmLook(d), JSON.stringify([d.arrows, d.moving, d.pulse]));
+        check('the graphics do not look tappable: no boxes, no buttons, plain cursor', d.tappable === 0 && d.boxes === 0 && d.cursor === 'default', JSON.stringify([d.tappable, d.boxes, d.cursor]));
+        await pg.click('.ob-lead');
+        await pg.click('.ob-then');
+        check('tapping the instruction or the last step navigates nowhere', (await card(pg)).step === 'ios-install' && JSON.stringify((await card(pg)).saved) === JSON.stringify(k.saved));
+        check('the instructions sit in the top half of the screen (the share sheet covers the bottom half)', d.lowest <= d.half, `${d.lowest} vs ${d.half}`);
         check('small quiet link low on the page: "Added it? Open SKISTATUS from your home screen"', d.added.text === 'Added it? Open SKISTATUS from your home screen' && d.added.size <= 16
             && d.added.color === 'rgb(136, 136, 136)' && d.added.top > d.half, JSON.stringify(d.added));
         check('sign-in is not offered in the browser tab', !k.googleOffered);
@@ -917,7 +917,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         const { c, pg } = await newPage({ ...SMALL, userAgent: UA_IPHONE, reducedMotion: 'reduce' });
         await pg.waitForSelector('#onboard:not([hidden])');
         const k = await card(pg);
-        check('prefers-reduced-motion: the big arrow is shown but static; fits a small iPhone', (await how(pg)).point.cls === 'ob-point bottom' && (await how(pg)).point.anim === 'none' && k.fits && (await how(pg)).moving === 0);
+        check('prefers-reduced-motion: same card, nothing moving; fits a small iPhone', (await how(pg)).lead === LEAD && k.fits && (await how(pg)).moving === 0);
         await c.close();
     }
     {
@@ -925,7 +925,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         await pg.waitForSelector('#onboard:not([hidden])');
         const k = await card(pg);
         const dp = await how(pg);
-        check('iPad: "Tap Share up top", arrow rises to the top right', k.step === 'ios-install' && dp.step1 === '1 Tap Share up top' && dp.point.cls === 'ob-point top-right' && dp.point.headFromTop < 30 && dp.point.headFromRight < 70, JSON.stringify(dp.point));
+        check('iPad: the same line, Share icon only, "at the top right"; no arrow', k.step === 'ios-install' && dp.lead === LEAD && dp.share && !dp.dots && dp.or === null && dp.where === 'at the top right' && dp.arrows === 0, JSON.stringify([dp.where, dp.arrows]));
         await c.close();
     }
 
@@ -950,7 +950,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         await pg.waitForTimeout(1500);
         check('WHY: nothing is moving after the flip; no arrow on this screen', await pg.evaluate(() => document.getAnimations().filter((a) => a.playState === 'running').length) === 0 && k.arrow === null);
         check('WHY: a small "Tap your dot to tell your crew." under the board (the old "without texting" line is gone) and ONE big button, plus the quiet exit', w.pitch === 'Tap your dot to tell your crew.'
-            && await pg.$eval('.ob-pitch', (p) => parseFloat(getComputedStyle(p).fontSize) <= 18 && p.getBoundingClientRect().height < 30) && !/without texting|skiing today/i.test(await pg.innerText('#onboard')) && k.primary === 'GET IT \u00b7 3 TAPS' && k.primaryHeight >= 60
+            && await pg.$eval('.ob-pitch', (p) => parseFloat(getComputedStyle(p).fontSize) <= 18 && p.getBoundingClientRect().height < 30) && !/without texting|skiing today/i.test(await pg.innerText('#onboard')) && k.primary === 'GET IT' && k.primaryHeight >= 60
             && k.exit === 'Just look at the board' && !k.back && !k.googleOffered && !k.counter);
         check('WHY fits 390x844; tap targets >= 44px', k.fits && (await obTargets(pg)).length === 0);
         if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '42_why_empty_fallback.png') });
@@ -990,7 +990,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         check('WHY real board: a count line "N on the hill today" (skiing + later)', w.count === want.count && /^\d+ on the hill today$/.test(w.count), `${w.count} / ${want.count}`);
         check('WHY real board: no dashed frame and no EXAMPLE tag', w.tag === null && w.dashed === 'solid' && !/EXAMPLE|ALEX|SAM\b/.test(await pg.innerText('#onboard')));
         check('WHY real board: no sign-in was needed, fits 390x844, tiles flipped once', !(await pg.evaluate(() => Object.keys(localStorage).some((x) => x.startsWith('firebase:authUser')))) && k.fits && w.flip && w.flipCount === '1');
-        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '42_why_real_board.png') });
+        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, '43_why_ios.png') });
 
         // names are people's own text: shown as text, never as HTML
         const evil = '<b>Bo<i>';
@@ -1025,7 +1025,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         await pg.waitForSelector('#onboard:not([hidden])');
         const t0 = Date.now();
         const early = await why(pg), k = await card(pg);
-        check('database unreachable: the WHY screen is up at once with its button; the board space is held, empty', k.step === 'why' && k.primary === 'GET IT \u00b7 3 TAPS' && early.waiting && early.rows === '' && early.height > 120, JSON.stringify(early));
+        check('database unreachable: the WHY screen is up at once with its button; the board space is held, empty', k.step === 'why' && k.primary === 'GET IT' && early.waiting && early.rows === '' && early.height > 120, JSON.stringify(early));
         await pg.waitForSelector('.ob-sample-tag', { timeout: 4000 }).catch(() => {});
         const took = Date.now() - t0;
         const late = await why(pg);
@@ -1033,96 +1033,76 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         check('...without the layout jumping (the held space is the board\'s size)', Math.abs(late.height - early.height) <= 4, `${early.height} -> ${late.height}`);
         await c.close();
     }
-    for (const [size, dims] of SIZES) {   // Safari 26 (current): Share is behind the three dots, bottom right
-        const { c, pg, errs } = await newPage({ ...dims, userAgent: UA_IOS26 });
-        await pg.waitForSelector('#onboard:not([hidden])');
-        await pg.evaluate(() => document.fonts.ready);
-        await pg.waitForTimeout(200);
-        const d = await how(pg), k = await card(pg);
-        check(`Safari 26 UA (Version/26) at ${size}px: step 1 is huge, "Tap (three dots) below", the biggest text on the screen, on one line`, k.step === 'ios-install' && d.step1 === '1 Tap the three dots below'
-            && d.step1Size >= 34 && d.step1Size > d.biggestText * 1.8 && d.oneLine, JSON.stringify([d.step1, d.step1Size, d.biggestText]));
-        check(`Safari 26 at ${size}px: the dots are drawn like Safari's own button (filled dark-grey circle, white dots), not an outlined box`, d.dots && d.dots.bg === 'rgb(58, 58, 60)' && d.dots.radius === '50%'
-            && d.dots.border === '0px' && d.dots.fill === 'rgb(255, 255, 255)' && d.dots.w >= 44 && d.boxes === 0, JSON.stringify(d.dots));
-        check(`Safari 26 at ${size}px: step 1 is numbered "1" in the same big size, so it reads 1 / 2 / 3`, d.one && d.one.text === '1' && d.one.first && d.one.size === d.step1Size, JSON.stringify(d.one));
-        check(`Safari 26 at ${size}px: a small DOWN arrow ends the step 1 line, right after "below"`, d.way && !d.way.up && d.way.last && d.way.h >= 18 && d.way.h < d.step1Size, JSON.stringify(d.way));
-        check(`Safari 26 at ${size}px: the later steps are plainly "later": a small "then" label, dimmed (~45%), no list or menu styling`, d.then && d.then.text === 'then' && d.then.size <= 16 && d.then.above
-            && Math.abs(d.then.opacity - 0.45) < 0.06 && Math.abs(d.laterOpacity - 0.45) < 0.06 && d.laterRows && d.boxes === 0, JSON.stringify([d.then, d.laterOpacity]));
-        check(`Safari 26 at ${size}px: steps 2 and 3 are smaller beneath ("2 Share", "3 Add to Home Screen"), all in the top half`, d.later === '2Share|3Add to Home Screen' && d.laterSize <= 20 && d.lowest <= d.half, `${d.later} ${d.lowest} vs ${d.half}`);
-        check(`Safari 26 at ${size}px: a thick arrow runs from the end of the step 1 text down to the bottom-RIGHT corner; slow bounce`, d.point.cls === 'ob-point bottom-right' && d.point.anim === 'ob-point' && d.point.dur === '2.4s'
-            && d.point.stroke >= 8 && d.point.startsAtText && Math.abs(d.point.line.t - d.point.textMidY) < 12 && d.point.headFromRight < 50 && d.point.headFromBottom < 30 && d.point.len > d.half, JSON.stringify(d.point));
-        check(`Safari 26 at ${size}px: the arrow crosses neither the steps nor the quiet links`, !d.point.overLinks && !d.point.overSteps);
-        check(`Safari 26 at ${size}px: no I DID IT, no Back, no "No three dots" or "Open as Web App" notes; nothing tappable in the steps`, k.primary === null && !k.back && !d.topBar
-            && !/No three dots|Open as Web App|I DID IT/i.test(d.page) && d.tappable === 0 && d.old === 0 && d.moving === 0, d.page);
-        check(`Safari 26 at ${size}px: two small quiet links low down ("Added it?..." and "Just look at the board"); fits; tap targets >= 44px`, d.added.text.startsWith('Added it?') && d.added.size <= 16 && d.added.top > d.half
-            && k.exit === 'Just look at the board' && k.fits && (await obTargets(pg)).length === 0, (await obTargets(pg)).join());
-        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, `41_how_ios26_${size}.png`) });
-        // tap-redirect: a tap on the drawn dots goes nowhere and points at the real button
-        const nudge = () => pg.evaluate(() => { const p = document.querySelector('.ob-point'), t = document.querySelector('.ob-there');
-            return { pulse: p.classList.contains('pulse'), anim: getComputedStyle(p).animationName, color: getComputedStyle(p).color, hint: getComputedStyle(t).visibility === 'visible' ? t.textContent.trim() : null,
-                hintArrow: !!t.querySelector('.ob-way:not(.up)'), thenTop: document.querySelector('.ob-then').getBoundingClientRect().top, step1Top: document.querySelector('.ob-step1').getBoundingClientRect().top }; });
-        const before = await nudge();
-        await pg.click('.ob-safari-dots');
-        await pg.waitForTimeout(150);
-        const hit = await nudge(), after = await card(pg);
-        check(`Safari 26 at ${size}px: tapping the drawn dots navigates nowhere`, after.step === 'ios-install' && JSON.stringify(after.saved) === JSON.stringify(k.saved) && after.open);
-        check(`Safari 26 at ${size}px: ...it re-fires the big arrow with a stronger pulse (green, bigger jumps)`, !before.pulse && before.anim === 'ob-point' && hit.pulse && hit.anim === 'ob-point-pulse' && hit.color === 'rgb(0, 255, 0)', JSON.stringify(hit));
-        check(`Safari 26 at ${size}px: ...and "Down there" with a down arrow shows by the step, without shifting anything`, before.hint === null && hit.hint === 'Down there' && hit.hintArrow
-            && hit.thenTop === before.thenTop && hit.step1Top === before.step1Top, JSON.stringify([before, hit]));
-        if (SHOTS && size === '390') await pg.screenshot({ path: path.join(SHOTS, '42_how_tap_redirect.png') });
-        await pg.waitForTimeout(2100);
-        const calm = await nudge();
-        check(`Safari 26 at ${size}px: after a moment the hint goes and the arrow is calm again`, !calm.pulse && calm.anim === 'ob-point' && calm.hint === null && calm.color === 'rgb(255, 255, 255)', JSON.stringify(calm));
-        await pg.click('.ob-steps li');
-        await pg.waitForTimeout(150);
-        check(`Safari 26 at ${size}px: tapping a later step line ("2 Share") does the same and navigates nowhere`, (await nudge()).pulse && (await nudge()).hint === 'Down there' && (await card(pg)).step === 'ios-install');
-        check(`Safari 26 at ${size}px: no console errors`, errs.length === 0, errs.join(' | '));
-        await c.close();
+    // One Safari card for every Safari version: where Share sits depends on a tab-layout
+    // setting the page cannot read, so the card shows both icons and no arrow.
+    const safariPages = {};
+    for (const [what, ua] of [['Safari 26', UA_IOS26], ['Safari 17', UA_IOS17], ['Safari with no readable version', UA_IOS_NOVERSION]]) {
+        for (const [size, dims] of SIZES) {
+            const { c, pg, errs } = await newPage({ ...dims, userAgent: ua });
+            await pg.waitForSelector('#onboard:not([hidden])');
+            await pg.evaluate(() => document.fonts.ready);
+            await pg.waitForTimeout(200);
+            const d = await how(pg), k = await card(pg);
+            safariPages[`${what}/${size}`] = d.page;
+            check(`${what} at ${size}px: big "Share this page like you're texting it to a friend", the biggest text, at most 3 lines`, k.step === 'ios-install' && d.lead === LEAD && d.leadSize >= 30
+                && d.leadSize > d.biggestOther * 1.5 && d.leadLines <= 3, JSON.stringify([d.lead, d.leadSize, d.biggestOther, d.leadLines]));
+            check(`${what} at ${size}px: Share "or" the three dots side by side, drawn as Safari draws them (bare Share glyph; filled dark-grey circle with white dots)`, d.share && d.share.border === '0px' && d.share.bg === 'rgba(0, 0, 0, 0)' && d.share.w >= 40
+                && d.dots && d.dots.bg === 'rgb(58, 58, 60)' && d.dots.radius === '50%' && d.dots.border === '0px' && d.dots.fill === 'rgb(255, 255, 255)' && d.dots.w >= 44 && d.or === 'or' && d.sideBySide && d.boxes === 0, JSON.stringify([d.share, d.dots]));
+            check(`${what} at ${size}px: small "at the bottom of Safari" under the icons, then dim "then tap Add to Home Screen"; all in the top half`, d.where === 'at the bottom of Safari' && d.whereSize <= 20 && d.whereUnderIcons
+                && d.then === 'then tap Add to Home Screen' && Math.abs(d.thenOpacity - 0.45) < 0.06 && d.order && d.lowest <= d.half, `${d.where} / ${d.then} / ${d.lowest} vs ${d.half}`);
+            check(`${what} at ${size}px: no arrow at all, nothing moving, no numbered steps, no I DID IT or Back`, d.arrows === 0 && d.moving === 0 && d.old === 0 && k.primary === null && !k.back && !d.topBar
+                && !/No three dots|Open as Web App|I DID IT|below|Down there/i.test(d.page) && d.tappable === 0, d.page);
+            check(`${what} at ${size}px: two small quiet links low down ("Added it?..." and "Just look at the board"); fits; tap targets >= 44px`, d.added.text.startsWith('Added it?') && d.added.size <= 16 && d.added.top > d.half
+                && k.exit === 'Just look at the board' && k.fits && (await obTargets(pg)).length === 0, (await obTargets(pg)).join());
+            if (what === 'Safari 26') {
+                if (SHOTS && size === '390') await pg.screenshot({ path: path.join(SHOTS, '43_how_ios.png') });
+                // tap-redirect: a tap on a drawn icon goes nowhere; the icons and the "at the bottom" line pulse
+                await pg.click('.ob-safari-dots');
+                await pg.waitForTimeout(150);
+                const hit = await how(pg), after = await card(pg);
+                check(`Safari 26 at ${size}px: tapping the drawn dots navigates nowhere`, after.step === 'ios-install' && JSON.stringify(after.saved) === JSON.stringify(k.saved) && after.open);
+                check(`Safari 26 at ${size}px: ...the icon row and "at the bottom of Safari" pulse green for a moment`, calmLook(d) && hit.pulse.on && hit.pulse.anim === 'ob-look-pulse'
+                    && hit.pulse.color === 'rgb(0, 255, 0)' && hit.pulse.whereColor === 'rgb(0, 255, 0)', JSON.stringify(hit.pulse));
+                check(`Safari 26 at ${size}px: ...no arrow appears and nothing shifts`, hit.arrows === 0 && hit.tops.split(',')[0] === d.tops.split(',')[0] && hit.tops.split(',')[3] === d.tops.split(',')[3], `${d.tops} / ${hit.tops}`);
+                if (SHOTS && size === '390') { await pg.waitForTimeout(150); await pg.screenshot({ path: path.join(SHOTS, '43_how_tap_pulse.png') }); }
+                await pg.waitForTimeout(2100);
+                const calm = await how(pg);
+                check(`Safari 26 at ${size}px: after a moment it is calm again (white, still)`, calmLook(calm) && calm.pulse.whereColor === 'rgb(187, 187, 187)' && calm.moving === 0, JSON.stringify(calm.pulse));
+                await pg.click('.ob-share-glyph');
+                await pg.waitForTimeout(150);
+                check(`Safari 26 at ${size}px: tapping the drawn Share icon, or the big line, does the same and navigates nowhere`, (await how(pg)).pulse.on && (await card(pg)).step === 'ios-install');
+            }
+            check(`${what} at ${size}px: no console errors`, errs.length === 0, errs.join(' | '));
+            await c.close();
+        }
     }
-    for (const [size, dims] of SIZES) {   // iOS 17 Safari: Share in the middle of the bottom toolbar
-        const { c, pg } = await newPage({ ...dims, userAgent: UA_IOS17 });
-        await pg.waitForSelector('#onboard:not([hidden])');
-        await pg.evaluate(() => document.fonts.ready);
-        await pg.waitForTimeout(200);
-        const d = await how(pg);
-        check(`iOS 17 UA at ${size}px: "Tap Share below" with the bare Share glyph, then "2 Add to Home Screen"; arrow straight down to the bottom centre; top half; fits`, d.step1 === '1 Tap Share below' && d.shareGlyph
-            && !d.dots && d.later === '2Add to Home Screen' && d.point.cls === 'ob-point bottom' && d.point.headMid < 6 && d.point.headFromBottom < 30 && !d.point.overLinks && d.lowest <= d.half && d.oneLine
-            && (await card(pg)).fits && (await card(pg)).primary === null && d.one.text === '1' && d.way && !d.way.up && d.then.text === 'then' && d.laterOpacity < 0.5, JSON.stringify(d.point));
-        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, `41_how_ios17_${size}.png`) });
-        await c.close();
-    }
-    {   // version unreadable: assume the current Safari
-        const { c, pg } = await newPage({ ...PHONE2X, userAgent: UA_IOS_NOVERSION });
-        await pg.waitForSelector('#onboard:not([hidden])');
-        check('iPhone Safari with no readable version defaults to the Safari 26 card (three dots first)', (await how(pg)).step1 === '1 Tap the three dots below');
-        await c.close();
-    }
+    check('every Safari version gets the very same card (no version split)', new Set(Object.values(safariPages)).size === 1, [...new Set(Object.values(safariPages))].join(' /// '));
     for (const [size, dims] of SIZES) {   // Chrome on iPhone: Share at the top right, in the address bar
         const { c, pg, errs } = await newPage({ ...dims, userAgent: UA_CHROME_IOS });
         await pg.waitForSelector('#onboard:not([hidden])');
         await pg.evaluate(() => document.fonts.ready);
         await pg.waitForTimeout(200);
         const d = await how(pg), k = await card(pg);
-        check(`Chrome on iPhone at ${size}px: its own HOW card (not "Open in Safari"): "Tap Share up top", then "2 Add to Home Screen"`, k.step === 'ios-install' && d.step1 === '1 Tap Share up top' && d.shareGlyph
-            && d.later === '2Add to Home Screen' && d.oneLine && d.lowest <= d.half && !k.googleOffered && k.fits && k.primary === null && d.one.text === '1' && d.way && d.way.up && d.then.text === 'then', JSON.stringify([d.step1, d.way]));
-        check(`Chrome on iPhone at ${size}px: the thick arrow rises from the text to the top-RIGHT corner`, d.point.cls === 'ob-point top-right' && d.point.headFromTop < 30 && d.point.headFromRight < 70
-            && d.point.line.b <= d.point.textTop && d.point.stroke >= 8 && !d.point.overLinks && !d.point.overSteps, JSON.stringify(d.point));
-        if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, `41_how_chrome_${size}.png`) });
-        await pg.click('.ob-step1-text');
+        check(`Chrome on iPhone at ${size}px: its own HOW card (not "Open in Safari"): the same big line, the Share icon only, "at the top right"`, k.step === 'ios-install' && d.lead === LEAD && d.share && !d.dots && d.or === null
+            && d.where === 'at the top right' && d.then === 'then tap Add to Home Screen' && d.lowest <= d.half && !k.googleOffered && k.fits && k.primary === null && !/Safari/.test(d.where), JSON.stringify([d.where, d.then]));
+        check(`Chrome on iPhone at ${size}px: no arrow, nothing moving`, d.arrows === 0 && d.moving === 0 && d.old === 0);
+        if (SHOTS && size === '390') await pg.screenshot({ path: path.join(SHOTS, '43_how_chrome.png') });
+        await pg.click('.ob-lead');
         await pg.waitForTimeout(150);
-        check(`Chrome on iPhone at ${size}px: a tap on the instruction says "Up there", pulses the arrow, navigates nowhere`, await pg.$eval('.ob-there', (t) => getComputedStyle(t).visibility === 'visible' && t.textContent.trim() === 'Up there' && !!t.querySelector('.ob-way.up'))
-            && await pg.$eval('.ob-point', (p) => p.classList.contains('pulse')) && (await card(pg)).step === 'ios-install');
+        const hit = await how(pg);
+        check(`Chrome on iPhone at ${size}px: a tap on the instruction pulses the icon and "at the top right", navigates nowhere`, hit.pulse.on && hit.pulse.whereColor === 'rgb(0, 255, 0)' && hit.arrows === 0 && (await card(pg)).step === 'ios-install');
         check(`Chrome on iPhone at ${size}px: no console errors`, errs.length === 0, errs.join(' | '));
         await c.close();
     }
-    {   // reduced motion on Safari 26
+    {   // reduced motion
         const { c, pg } = await newPage({ ...PHONE2X, userAgent: UA_IOS26, reducedMotion: 'reduce' });
         await pg.waitForSelector('#onboard:not([hidden])');
         const d = await how(pg);
-        check('Safari 26 + reduced motion: same card, the big arrow in place but static', d.step1 === '1 Tap the three dots below' && d.point.cls === 'ob-point bottom-right' && d.point.anim === 'none' && d.moving === 0);
         await pg.click('.ob-safari-dots');
         await pg.waitForTimeout(150);
-        check('Safari 26 + reduced motion: a tap highlights the arrow (green) and shows "Down there" with no movement', await pg.$eval('.ob-point', (p) => p.classList.contains('pulse') && getComputedStyle(p).animationName === 'none' && getComputedStyle(p).color === 'rgb(0, 255, 0)')
-            && await pg.$eval('.ob-there', (t) => getComputedStyle(t).visibility === 'visible' && t.textContent.trim() === 'Down there') && (await card(pg)).step === 'ios-install');
+        const hit = await how(pg);
+        check('reduced motion: a tap turns the icons and "at the bottom of Safari" green with no movement', d.lead === LEAD && hit.pulse.on && hit.pulse.anim === 'none' && hit.pulse.color === 'rgb(0, 255, 0)'
+            && hit.pulse.whereColor === 'rgb(0, 255, 0)' && hit.moving === 0 && (await card(pg)).step === 'ios-install', JSON.stringify(hit.pulse));
         await c.close();
     }
     for (const [size, dims] of SIZES) {   // WHY on Android: the button is Chrome's real install prompt
@@ -1151,10 +1131,10 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         const { c, pg } = await newPage({ viewport: { width: 1280, height: 800 } }, null, false);
         await pg.waitForSelector('#onboard:not([hidden])');
         let k = await card(pg);
-        for (const [what, ua, label] of [['older Safari (iOS 17)', UA_IOS17, 'GET IT \u00b7 2 TAPS'], ['Chrome on iPhone', UA_CHROME_IOS, 'GET IT \u00b7 2 TAPS']]) {
+        for (const [what, ua, label] of [['older Safari (iOS 17)', UA_IOS17, 'GET IT'], ['Chrome on iPhone', UA_CHROME_IOS, 'GET IT']]) {
             const v = await newPage({ ...PHONE2X, userAgent: ua }, null, false);
             await v.pg.waitForSelector('#onboard:not([hidden])');
-            check(`WHY button on ${what}: "${label}" (Share, then Add)`, (await card(v.pg)).step === 'why' && (await card(v.pg)).primary === label && (await card(v.pg)).fits);
+            check(`WHY button on ${what}: "${label}", no tap count`, (await card(v.pg)).step === 'why' && (await card(v.pg)).primary === label && (await card(v.pg)).fits);
             await v.c.close();
         }
         check('desktop first visit: WHY screen with "Use it here anyway"', k.step === 'why' && k.primary === 'ADD TO HOME SCREEN' && k.exit === 'Use it here anyway' && k.fits);

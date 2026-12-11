@@ -40,7 +40,7 @@ const SUGGEST_STEP = 15;                    // the faded suggestion is the next 
 // Shown in the settings sheet so it is easy to tell which version a phone is running.
 // Bump it (date + a letter) whenever the app's files change; qc/2_ui_test.js checks it
 // is not older than the last commit.
-const BUILD = '2026-12-10g';
+const BUILD = '2026-12-10h';
 // Words of letters / digits / . ' - separated by single spaces (same pattern as the rules).
 const NAME_RE = /^[A-Za-z0-9.'-]+( [A-Za-z0-9.'-]+)*$/;
 const BOARD_KEY = 'skistatus.board';           // last-seen board, painted first on the next launch
@@ -82,18 +82,13 @@ const IS_IPAD = /iPad/.test(UA) || (navigator.platform === 'MacIntel' && navigat
 const IS_ANDROID = /Android/.test(UA);
 // Chrome on iPhone can add to the home screen too (iOS 16.4 and later).
 const IS_IOS_CHROME = IS_IOS && !IN_APP_BROWSER && /CriOS/.test(UA);
-// Which browser the iPhone "how to install" card is written for. Safari says its version as
-// "Version/26.0" (the "iPhone OS" part of the string is frozen and cannot be trusted).
-//   ios26  - Safari 26+: Share is behind the "..." button, bottom right. Also the default
-//            when the version cannot be read.
-//   ios18  - Safari 18 and older: Share is in the middle of the bottom toolbar.
-//   chrome - Chrome: Share is at the top right, in the address bar.
-//   ipad   - iPad Safari: Share is in the toolbar at the top right.
-const SAFARI_VERSION = Number((UA.match(/Version\/(\d+)/) || [])[1]) || 0;
-const IOS_VARIANT = IS_IOS_CHROME ? 'chrome'
-    : IS_IPAD ? 'ipad'
-    : (SAFARI_VERSION > 0 && SAFARI_VERSION < 26) ? 'ios18'
-    : 'ios26';
+// Which iPhone "how to install" card to show. Only where the browser keeps Share differs:
+//   safari - iPhone Safari: at the bottom, either as the Share button or behind the
+//            three dots. Which one depends on the Safari version AND on the person's
+//            tab-layout setting, and a web page cannot read that setting, so the card
+//            shows both.
+//   top    - Chrome on iPhone, and iPad Safari: Share is at the top right.
+const IOS_VARIANT = (IS_IOS_CHROME || IS_IPAD) ? 'top' : 'safari';
 // Where this page is running. "Installed" can only be judged for this window: a browser
 // tab cannot tell whether the app is already on the home screen.
 const SITUATION = IS_STANDALONE ? 'app'
@@ -1214,13 +1209,10 @@ const goToStep = (step) => { saveOnboard({ step }); renderOnboard(); };
 // iPhone, HOW (the two or three buttons to tap, as big icons).
 // ---------------------------------------------------------------------------
 const ICON_MORE = '<svg viewBox="0 0 48 48" fill="currentColor" aria-hidden="true"><circle cx="10" cy="24" r="4"/><circle cx="24" cy="24" r="4"/><circle cx="38" cy="24" r="4"/></svg>';
-// HOW, per browser: where the first button really is (the big arrow points there), the
-// word for that place, and whether Share is hidden behind the three dots.
+// HOW, per variant: whether Share may also be the three dots, and where to look for it.
 const IOS_HOW = {
-    ios26: { point: 'bottom-right', where: 'below', more: true },
-    ios18: { point: 'bottom', where: 'below', more: false },
-    chrome: { point: 'top-right', where: 'up top', more: false },
-    ipad: { point: 'top-right', where: 'up top', more: false },
+    safari: { dots: true, where: 'at the bottom of Safari' },
+    top: { dots: false, where: 'at the top right' },
 };
 // Made-up people, so nobody mistakes the preview for the real board.
 const SAMPLE_BOARD = [['skiing', 'ALEX', 'SKIING'], ['later', 'SAM', '@ 10:30'], ['working', 'JO', 'WORKING']];
@@ -1307,64 +1299,36 @@ function buildWhy() {
 }
 
 function buildHow(variant) {
-    const { point, where, more } = IOS_HOW[variant];
-    // a small arrow in the line itself, so "below" / "up top" points at the browser's bar
-    const way = `<svg class="ob-way${point === 'top-right' ? ' up' : ''}" viewBox="0 0 24 32" aria-hidden="true"><path d="M12 3V28M3 19l9 10 9-10"/></svg>`;
-    const first = `<span class="ob-step1-n">1</span> ` + (more
-        ? `Tap <span class="ob-safari-dots">${ICON_MORE}</span><span class="sr-only">the three dots</span> ${where}`
-        : `Tap Share <span class="ob-share-glyph">${ICON_SHARE}</span> ${where}`) + ` ${way}`;
-    const later = [...(more ? [`${ICON_SHARE}Share`] : []), `${ICON_ADD}Add to Home Screen`];
+    const { dots, where } = IOS_HOW[variant];
     const wrap = document.createElement('div');
     wrap.className = 'ob-how';
-    wrap.innerHTML = `<p class="ob-step1${more ? '' : ' share'}"><span class="ob-step1-text">${first}</span></p>`
-        + `<p class="ob-there" aria-live="polite"></p>`
-        + `<p class="ob-then">then</p><ol class="ob-steps" start="2">${later.map((text, i) => `<li><span class="ob-step-n">${i + 2}</span>${text}</li>`).join('')}</ol>`
-        + `<div class="ob-point ${point}" aria-hidden="true">`
-        + `<svg class="ob-point-line" viewBox="0 0 100 100" preserveAspectRatio="none"><path vector-effect="non-scaling-stroke" d="${
-            point === 'bottom' ? 'M50 0V100' : point === 'top-right' ? 'M0 100C0 45 100 55 100 0' : 'M0 0C100 0 100 20 100 100'}"/></svg>`
-        + `<svg class="ob-point-head" viewBox="0 0 48 48"><path d="M5 12L24 40L43 12"/></svg></div>`;
-    // People tap the drawn button on this page instead of the browser's real one. A tap
-    // anywhere on the instructions goes nowhere: it sends the eye to the real button, by
-    // making the big arrow jump and saying "Down there" (or "Up there") for a moment.
-    const there = wrap.querySelector('.ob-there');
-    const pointer = wrap.querySelector('.ob-point');
+    // "Share it like a text" is something everyone has done; the icons show what the
+    // Share button looks like in their browser. No arrow: the button is not always in
+    // the same place (see IOS_VARIANT).
+    wrap.innerHTML = `<p class="ob-lead">Share this page like you're texting it to a friend</p>`
+        + `<div class="ob-look"><div class="ob-icons">`
+        + `<span class="ob-share-glyph">${ICON_SHARE}</span><span class="sr-only">the Share button</span>`
+        + (dots ? `<span class="ob-or">or</span><span class="ob-safari-dots">${ICON_MORE}</span><span class="sr-only">the three dots</span>` : '')
+        + `</div><p class="ob-where">${where}</p></div>`
+        + `<p class="ob-then">then tap ${ICON_ADD} Add to Home Screen</p>`;
+    // People tap the drawn icons on this page instead of the browser's real button. A tap
+    // anywhere on the instructions goes nowhere: the icons and the "at the bottom" line
+    // light up for a moment, to say "look for these there".
+    const look = wrap.querySelector('.ob-look');
     let timer = null;
     wrap.addEventListener('click', () => {
-        there.innerHTML = `${point === 'top-right' ? 'Up there' : 'Down there'} ${way}`;
-        there.classList.add('on');
-        pointer.classList.remove('pulse');
-        void pointer.offsetWidth;                         // restart the jump if it was mid-way
-        pointer.classList.add('pulse');
+        look.classList.remove('pulse');
+        void look.offsetWidth;                            // restart the pulse if it was mid-way
+        look.classList.add('pulse');
         clearTimeout(timer);
-        timer = setTimeout(() => { there.classList.remove('on'); pointer.classList.remove('pulse'); }, 1800);
+        timer = setTimeout(() => look.classList.remove('pulse'), 1800);
     });
     return wrap;
 }
 
-// The corner arrows start at the right-hand end of the step 1 text, so their box is
-// measured from it (and again when the font loads or the screen turns).
-function placePointer() {
-    const pointer = document.querySelector('.ob-point');
-    const step1 = document.querySelector('.ob-step1-text');
-    if (!pointer || !step1 || pointer.classList.contains('bottom')) return;
-    const text = step1.getBoundingClientRect();          // the words themselves, not the full-width line
-    const frame = obEl.getBoundingClientRect();
-    if (pointer.classList.contains('top-right')) {
-        // rises from just above the end of the text to the top corner
-        pointer.style.left = `${Math.min(text.right - frame.left - 44, frame.width - 100)}px`;
-        pointer.style.height = `${Math.max(40, text.top - frame.top - 10 - pointer.offsetTop)}px`;
-    } else {
-        // leaves the end of the text sideways, then runs down the edge to the bottom corner
-        pointer.style.left = `${Math.min(text.right - frame.left + 14, frame.width - 62)}px`;
-        pointer.style.top = `${text.top + text.height / 2 - frame.top}px`;
-    }
-}
-window.addEventListener('resize', placePointer);
-if (document.fonts && document.fonts.ready) document.fonts.ready.then(placePointer);
-
-// WHY screen button. Its label says honestly what comes next: on iPhone the number of
-// taps on the next screen; on Android, Chrome's own install prompt.
-const WHY_BUTTON = SITUATION === 'ios-safari' ? `GET IT \u00b7 ${IOS_HOW[IOS_VARIANT].more ? 3 : 2} TAPS`
+// WHY screen button. No tap count on iPhone: how many taps it takes depends on a Safari
+// setting the page cannot read.
+const WHY_BUTTON = SITUATION === 'ios-safari' ? 'GET IT'
     : SITUATION === 'android' ? 'GET THE APP'
     : 'ADD TO HOME SCREEN';
 // On Android it is Chrome's real install prompt when Chrome offers one.
@@ -1401,8 +1365,8 @@ function renderOnboard() {
             updateWhy();
             break;
         case 'ios-install': {
-            // HOW: step 1 huge in the top half (the share sheet covers the bottom half), a
-            // big arrow to the real button, and only quiet links below.
+            // HOW: the instruction in the top half (the share sheet covers the bottom half),
+            // and only quiet links below.
             setCard({ step, title: 'ADD TO HOME SCREEN', visual: buildHow(IOS_VARIANT) });
             const added = document.createElement('button');
             added.type = 'button';
@@ -1411,7 +1375,6 @@ function renderOnboard() {
             added.textContent = 'Added it? Open SKISTATUS from your home screen';
             added.addEventListener('click', () => goToStep(1));
             ob.note.replaceChildren(added);
-            placePointer();
             break;
         }
         case 'ios-open':

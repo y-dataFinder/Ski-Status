@@ -4,7 +4,7 @@
 // changing script files), kept so the app can start with no connection. Firebase data,
 // sign-in traffic and fonts are never intercepted or cached here.
 
-const CACHE = 'skistatus-shell-v10';
+const CACHE = 'skistatus-shell-v11';
 const SHELL = [
     './',
     './index.html',

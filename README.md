@@ -86,33 +86,27 @@ is heading up later (and when).
     nobody has posted today, the read fails, or nothing has arrived after 1.5 seconds
     (`WHY_WAIT_MS`), it shows the made-up example instead (dashed frame, EXAMPLE tag,
     ALEX / SAM / JO) and stays on it. Names are written with `textContent`, never as
-    HTML. The button says what comes next: "GET IT · 3 TAPS" (Safari 26), "GET IT ·
-    2 TAPS" (older Safari, Chrome on iPhone, iPad), "GET THE APP" on Android (Chrome's
+    HTML. The button is "GET IT" on iPhone and iPad (no tap count: it depends on
+    the Safari setting above), "GET THE APP" on Android (Chrome's
     real install prompt when Chrome offers one; otherwise the install card), and
     "ADD TO HOME SCREEN" on desktop.
-  - iPhone/iPad, HOW screen: one instruction dominates. Step 1 is written huge in the
-    top half of the screen (the share sheet covers the bottom half), with the button
-    drawn the way the browser draws it; the later steps are small lines under it; a
-    thick, slowly bouncing arrow runs from step 1 to the real button on the person's
-    screen. Nothing in the steps is a button. A tap on the instructions (people tap
-    the drawn three dots) goes nowhere: for about two seconds the big arrow turns
-    green and jumps harder, and "Down there" (or "Up there") shows beside the step;
-    under reduced motion it only turns green. The only controls are
-    two quiet links low down: "Added it? Open SKISTATUS from your home screen" and
-    "Just look at the board". The card is chosen from the browser's name
-    (`IOS_VARIANT`):
-    - Safari 26 and newer, or version unreadable: "1 Tap (three dots) below" with a
-      small down arrow, then 2 Share, 3 Add to Home Screen; big arrow to the bottom
-      right corner.
-    - Safari 18 and older: "1 Tap Share below", then 2 Add to Home Screen; big arrow
-      straight down to the bottom centre.
-    - Chrome on iPhone, and iPad Safari: "1 Tap Share up top" with a small up arrow,
-      then 2 Add to Home Screen; big arrow to the top right corner.
-    The later steps sit under a small "then" label, dimmed to 45%, so they read as
-    later and not as a menu to tap.
-    Under reduced motion the arrow does not bounce. (A usability pass on the earlier
-    icon-row version found the icons read as buttons and "I DID IT" drew the first
-    tap, hence no big button here.)
+  - iPhone/iPad, HOW screen: no arrow. One big line in the top half of the screen (the
+    share sheet covers the bottom half): "Share this page like you're texting it to a
+    friend". Under it, the icons Share may appear as, drawn the way the browser draws
+    them, and a small line saying where to look; then a dimmed "then tap Add to Home
+    Screen". The card is chosen from the browser's name (`IOS_VARIANT`):
+    - iPhone Safari, every version: Share "or" the three dots, "at the bottom of
+      Safari". Which of the two a person has depends on the Safari version and on
+      their tab-layout setting (Settings > Apps > Safari), which a web page cannot
+      read, so both are shown and nothing points at a spot on the screen.
+    - Chrome on iPhone, and iPad Safari: the Share icon only, "at the top right".
+    Nothing on the card is a button. A tap on the instructions (people tap the drawn
+    icons) goes nowhere: for about two seconds the icons and the "where" line turn
+    green and swell slightly; under reduced motion they only turn green. The only
+    controls are two quiet links low down: "Added it? Open SKISTATUS from your home
+    screen" and "Just look at the board". (Earlier versions pointed a big arrow at
+    the three dots; a friend's iPhone had the "Bottom" tab layout, so the arrow
+    pointed at the wrong corner.)
   - iPhone in an in-app browser (Instagram and the like) or another browser such as
     Firefox: "Open this in Safari" + Copy link.
   - Android Chrome: one card with an Install button (Chrome's own prompt), or menu
@@ -206,7 +200,7 @@ Both scripts run only against the emulators and reset the emulator data when the
 
 ```bash
 node qc/1_rules_test.mjs                 # 82 rules checks, no dependencies
-node qc/2_ui_test.js [screenshot-dir]    # 332 browser checks, needs the playwright package
+node qc/2_ui_test.js [screenshot-dir]    # 345 browser checks, needs the playwright package
                                          # and its full Chromium (npx playwright install chromium)
 ```
 
@@ -291,7 +285,8 @@ See SETUP.md for the manual check after cutover.
     the Share button", then scroll to Add to Home Screen, turn on Open as Web App, tap
     Add; iOS 18: Share button, scroll, Add to Home Screen) and MacRumors' iOS 26
     how-to (the three dots sit to the right of the address bar). The tab layout cannot
-    be read from a web page, so Safari 26 is shown in its default (Compact) layout.
+    be read from a web page, so the Safari card shows both the Share button and the
+    three dots and points at neither.
     Chrome's Share position (top right, in the address bar) and the iPad layout rest
     on third-party guides only and should be checked on a real device.
 
