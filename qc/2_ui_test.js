@@ -39,6 +39,9 @@ function denverInstant(date, hh, mm) {
     }
     throw new Error('no such Jackson time');
 }
+// The board's day: Jackson's date until 17:00 on Jackson's clock, tomorrow's date from then on.
+const addDays = (date, n) => { const d = new Date(`${date}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const boardDate = (d) => (denverHour(d) >= 17 ? addDays(denverDate(d), 1) : denverDate(d));
 const owner = { Authorization: 'Bearer owner' };
 const ownerPut = (p, body) => fetch(`${DB}/${p}.json?ns=${NS}`, { method: 'PUT', headers: owner, body: JSON.stringify(body) });
 const dbGet = async (p) => (await fetch(`${DB}/${p}.json?ns=${NS}`, { headers: owner })).json();
@@ -76,7 +79,7 @@ const skipIntro = (context) => context.addInitScript(() => {
     try {
         localStorage.setItem('skistatus.onboard', JSON.stringify({ exited: true }));
         // ...and who has already seen today's "your dot changes" demo (section 7 tests the demo itself)
-        if (!sessionStorage.getItem('qcDemo')) localStorage.setItem('skistatus.demoDay', JSON.stringify(new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Denver' }).format(new Date())));
+        if (!sessionStorage.getItem('qcDemo')) localStorage.setItem('skistatus.demoDay', JSON.stringify(new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Denver' }).format(new Date(Date.now() + 7 * 3600000))));      // the board day: rolls over at 17:00 Jackson time
     } catch (e) { /* opaque origin */ }
 });
 
@@ -148,9 +151,10 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
 
 (async () => {
     const REAL = new Date();
-    const today = denverDate(REAL);
-    const yesterday = denverDate(new Date(REAL.getTime() - 86400000));
-    const tomorrow = denverDate(new Date(denverInstant(today, 12, 0).getTime() + 86400000));
+    // "today" throughout is the board day the suite starts in (after 17:00 that is tomorrow's date).
+    const today = boardDate(REAL);
+    const yesterday = addDays(today, -1);
+    const tomorrow = addDays(today, 1);
     const NOON07 = denverInstant(today, 12, 7);
 
     // ---- seed (owner token bypasses rules; emulator only)
@@ -177,6 +181,30 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     // --disable-quic: HTTP/3 (UDP) is unreliable on some networks and only adds noise here.
     const browser = await chromium.launch({ channel: 'chromium', args: ['--disable-quic'] });
 
+    // Every page load fetches the Firebase SDK (three never-changing, versioned files) from
+    // Google's CDN, and on a poor connection a few percent of those fetches fail, which
+    // leaves a blank page and stops the suite. The suite measures the app, not the
+    // internet, so each file is downloaded from the CDN once (with retries) and pages get
+    // that same copy. Pages only: a service worker's own requests still go to the network,
+    // and the offline-launch context (section 11) is opened without this, with rawContext().
+    const sdkCopies = new Map();
+    const sdkCopy = (url) => {
+        if (!sdkCopies.has(url)) sdkCopies.set(url, (async () => {
+            for (let attempt = 1; ; attempt++) {
+                try { const r = await fetch(url); if (!r.ok) throw new Error(String(r.status)); return await r.text(); } catch (e) { if (attempt >= 6) throw e; await new Promise((res) => setTimeout(res, 500 * attempt)); }
+            }
+        })());
+        return sdkCopies.get(url);
+    };
+    const rawContext = browser.newContext.bind(browser);
+    browser.newContext = async (options) => {
+        const context = await rawContext(options);
+        await context.route('https://www.gstatic.com/firebasejs/**', async (route) => {
+            try { await route.fulfill({ status: 200, contentType: 'text/javascript', headers: { 'access-control-allow-origin': '*' }, body: await sdkCopy(route.request().url()) }); } catch (e) { await route.continue().catch(() => {}); }
+        });
+        return context;
+    };
+
     // =====================================================================
     // 1. Signed out, phone viewport
     // =====================================================================
@@ -199,7 +227,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     check('Skiing Later with no time: right side of the row is blank', rightSides[3] === '', JSON.stringify(rightSides[3]));
     check('Skiing / Working rows still show "5m ago"', rightSides[0] === 'last-updated:5m ago5m ago' && rightSides[1] === 'last-updated:5m ago5m ago', JSON.stringify(rightSides.slice(0, 2)));
     check('signed out shows SIGN IN TO POST', (await page.textContent('#me-card')) === 'SIGN IN TO POST');
-    check('footer note says statuses clear daily', (await page.textContent('.reset-notice')) === '*Statuses clear daily*');
+    check('footer note says statuses clear at 5pm', (await page.textContent('.reset-notice')) === '*Statuses clear at 5pm*');
     check('no horizontal overflow at 390px (20-char name + LATER tiles)', await page.evaluate(() => document.documentElement.scrollWidth <= 390));
     check('viewport meta has viewport-fit=cover', await page.$eval('meta[name=viewport]', (m) => m.content.includes('viewport-fit=cover')));
     check('black background', await page.evaluate(() => getComputedStyle(document.body).backgroundColor === 'rgb(0, 0, 0)'));
@@ -496,7 +524,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     check('suggestion at 09:05 is 09:15', (await ghostAt(9, 5)) === '09:15', await tp());
     check('on the quarter hour the suggestion is the next one (12:15 -> 12:30)', (await ghostAt(12, 15)) === '12:30', await tp());
     check('suggestion at 16:20 is 16:30', (await ghostAt(16, 20)) === '16:30', await tp());
-    check('from 16:30 on it stays at 16:45, the last time that can be picked (16:31, 20:10, 23:50)', (await ghostAt(16, 31)) === '16:45' && (await ghostAt(20, 10)) === '16:45' && (await ghostAt(23, 50)) === '16:45', await tp());
+    check('from 16:30 until the board rolls over at 17:00 it stays at 16:45, the last time that can be picked (16:31, 16:59)', (await ghostAt(16, 31)) === '16:45' && (await ghostAt(16, 59)) === '16:45', await tp());
     await setClock(page, NOON07);
     await page.waitForTimeout(400);
     check('none of that was saved', !('laterTime' in (await myStatus())) && (await tp()) === '12:15');
@@ -508,7 +536,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     await dotTo(page, 'skiing');
     const skiing = await dbSettles((v) => v.status === 'skiing');
     await page.waitForTimeout(WORD_GONE);
-    check('moving on to skiing drops laterTime but keeps backcountry on; time digits gone', skiing.status === 'skiing' && !('laterTime' in skiing) && skiing.backcountry === true && !(await vis('#time-inline')), JSON.stringify(skiing));
+    check('moving on to skiing keeps the day\'s laterTime on the record (hidden) and backcountry on; time digits gone', skiing.status === 'skiing' && skiing.laterTime === '12:30' && skiing.backcountry === true && !(await vis('#time-inline')), JSON.stringify(skiing));
     check('own Skiing row shows the "ago" text again', /^(Just now|\d+[mh] ago)$/.test(await page.textContent('#me-card .last-updated')));   // clock is faked here, so the exact age varies
 
     // =====================================================================
@@ -618,7 +646,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     await page.reload();
     await page.waitForSelector('#settings-btn', { state: 'visible' });
     const demoSeq = await sampleDot(2200);
-    check('opening demo: dot flips green -> yellow -> red and settles back on the real status (working)', demoSeq.join() === 'working,skiing,later,working', demoSeq.join());
+    check('opening demo: dot flips green -> yellow -> red and settles back on the real status (working)', /^(working,)?skiing,later,working$/.test(demoSeq.join()), demoSeq.join());      // the first sample may already be inside the demo (it starts 250ms after the row appears)
     check('the demo saved nothing and is remembered for the day', JSON.stringify(await myStatus()) === JSON.stringify(beforeDemo) && await page.evaluate(() => JSON.parse(localStorage.getItem('skistatus.demoDay'))) === today
         && !(await page.$eval('#me-card', (c) => c.classList.contains('demo'))));
     await page.reload();
@@ -730,7 +758,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     await sk.waitForSelector('#me-card .status-indicator.working');
     await sk.waitForTimeout(1800);      // the save follows ~800ms after the last tap
     const skUid = await dbGet('names/skewed');
-    check('device clock 2 days fast: status is stamped with the real Jackson date', (await dbGet(`statuses/${skUid}/date`)) === denverDate(new Date()), await dbGet(`statuses/${skUid}/date`));
+    check('device clock 2 days fast: status is stamped with the real Jackson date', (await dbGet(`statuses/${skUid}/date`)) === boardDate(new Date()), await dbGet(`statuses/${skUid}/date`));
     await skew.close();
 
     // =====================================================================
@@ -767,7 +795,8 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         const w = document.querySelector('.ob-how');
         if (!w) return null;
         const lead = w.querySelector('.ob-lead'), look = w.querySelector('.ob-look'), icons = w.querySelector('.ob-icons'), where = w.querySelector('.ob-where'), then = w.querySelector('.ob-then');
-        const share = icons.querySelector('.ob-share-glyph'), dots = icons.querySelector('.ob-safari-dots'), or = icons.querySelector('.ob-or');
+        const share = icons.querySelector('.ob-share-glyph'), dots = icons.querySelector('.ob-safari-dots'), or = icons.querySelector('.ob-or'), stack = icons.querySelector('.ob-safari-stack');
+        const mid = (e) => (e.getBoundingClientRect().top + e.getBoundingClientRect().bottom) / 2;
         const added = document.getElementById('ob-added');
         const texts = [...document.querySelectorAll('#onboard *')].filter((e) => e.children.length === 0 && e.textContent.trim() && e.getClientRects().length > 0 && !e.closest('.sr-only'));
         const size = (e) => parseFloat(getComputedStyle(e).fontSize);
@@ -777,6 +806,16 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
             dots: dots ? { bg: getComputedStyle(dots).backgroundColor, radius: getComputedStyle(dots).borderTopLeftRadius, border: getComputedStyle(dots).borderTopWidth, w: dots.getBoundingClientRect().width,
                 fill: getComputedStyle(dots.querySelector('svg')).color } : null,
             or: or ? or.textContent : null,
+            // the third way Share may be reached: three stacked rounded squares, drawn bare like the Share glyph
+            stack: stack ? { w: stack.getBoundingClientRect().width, h: stack.getBoundingClientRect().height, border: getComputedStyle(stack).borderTopWidth, bg: getComputedStyle(stack).backgroundColor,
+                color: getComputedStyle(stack.querySelector('svg')).color, squares: stack.querySelectorAll('svg rect, svg path').length, hidden: stack.querySelector('svg').getAttribute('aria-hidden'),
+                said: stack.nextElementSibling && stack.nextElementSibling.className === 'sr-only' ? stack.nextElementSibling.textContent : null } : null,
+            ors: [...icons.querySelectorAll('.ob-or')].map((e) => e.textContent).join(),
+            // one row, in order (Share, dots, stack), nothing wrapped, clipped or squeezed, with room to swell 12% when it pulses
+            oneRow: !!dots && !!stack && Math.abs(mid(share) - mid(dots)) < 4 && Math.abs(mid(dots) - mid(stack)) < 4 && share.getBoundingClientRect().right < dots.getBoundingClientRect().left
+                && dots.getBoundingClientRect().right < stack.getBoundingClientRect().left && icons.getBoundingClientRect().height <= 60 && icons.scrollWidth <= icons.clientWidth
+                && icons.getBoundingClientRect().left + (stack.getBoundingClientRect().right - icons.getBoundingClientRect().left) * 1.12 <= innerWidth && document.documentElement.scrollWidth <= innerWidth,
+            rowRight: stack ? Math.round(stack.getBoundingClientRect().right) : null,
             sideBySide: !!dots && Math.abs((share.getBoundingClientRect().top + share.getBoundingClientRect().bottom) - (dots.getBoundingClientRect().top + dots.getBoundingClientRect().bottom)) < 8
                 && share.getBoundingClientRect().right < dots.getBoundingClientRect().left,
             where: where.textContent, whereSize: size(where), whereUnderIcons: where.getBoundingClientRect().top >= icons.getBoundingClientRect().bottom,
@@ -887,8 +926,8 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         check('no "N OF M" step counter anywhere on the card', !k.counter);
         let d = await how(pg);
         check('older Safari (Version/18): ONE dominant line "Share this page like you\'re texting it to a friend", the biggest text on the screen', d.lead === LEAD && d.leadSize >= 30 && d.leadSize > d.biggestOther && d.leadLines <= 3, JSON.stringify([d.lead, d.leadSize, d.biggestOther, d.leadLines]));
-        check('under it both icons Share may appear as, side by side: Share "or" the three dots, with a small "at the bottom of Safari"', d.share && d.dots && d.or === 'or' && d.sideBySide && d.where === 'at the bottom of Safari'
-            && d.whereSize <= 20 && d.whereUnderIcons && d.order, JSON.stringify([d.or, d.where, d.sideBySide]));
+        check('under it the three ways Share may appear, in one row: Share "or" the three dots "or" the stacked squares, with a small "at the bottom of Safari"', d.share && d.dots && d.stack && d.ors === 'or,or' && d.sideBySide && d.oneRow && d.where === 'at the bottom of Safari'
+            && d.whereSize <= 20 && d.whereUnderIcons && d.order, JSON.stringify([d.ors, d.where, d.sideBySide, d.oneRow]));
         check('then a dim "then tap Add to Home Screen"', d.then === 'then tap Add to Home Screen' && d.thenSize <= 20 && Math.abs(d.thenOpacity - 0.45) < 0.06 && d.thenIcon, JSON.stringify([d.then, d.thenOpacity]));
         check('nothing on the card competes: no I DID IT button, no Back, the title is a small grey label, old notes gone', k.primary === null && !k.back && !d.topBar && d.titleSize <= 18
             && !/No three dots|Open as Web App|I DID IT/i.test(d.page) && d.old === 0, d.page);
@@ -1127,6 +1166,9 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
                 && d.leadSize > d.biggestOther * 1.5 && d.leadLines <= 3, JSON.stringify([d.lead, d.leadSize, d.biggestOther, d.leadLines]));
             check(`${what} at ${size}px: Share "or" the three dots side by side, drawn as Safari draws them (bare Share glyph; filled dark-grey circle with white dots)`, d.share && d.share.border === '0px' && d.share.bg === 'rgba(0, 0, 0, 0)' && d.share.w >= 40
                 && d.dots && d.dots.bg === 'rgb(58, 58, 60)' && d.dots.radius === '50%' && d.dots.border === '0px' && d.dots.fill === 'rgb(255, 255, 255)' && d.dots.w >= 44 && d.or === 'or' && d.sideBySide && d.boxes === 0, JSON.stringify([d.share, d.dots]));
+            check(`${what} at ${size}px: a third icon, the stacked squares (three rounded squares, bare like the Share glyph, white, same size), after a second "or"; all three in ONE row that fits the screen`, d.stack && d.stack.squares === 3
+                && d.stack.border === '0px' && d.stack.bg === 'rgba(0, 0, 0, 0)' && d.stack.color === 'rgb(255, 255, 255)' && d.stack.w === d.share.w && d.stack.h === d.stack.w && d.stack.hidden === 'true' && d.stack.said === 'the stacked squares'
+                && d.ors === 'or,or' && d.oneRow, JSON.stringify([d.stack, d.ors, d.oneRow, d.rowRight]));
             check(`${what} at ${size}px: small "at the bottom of Safari" under the icons, then dim "then tap Add to Home Screen"; all in the top half`, d.where === 'at the bottom of Safari' && d.whereSize <= 20 && d.whereUnderIcons
                 && d.then === 'then tap Add to Home Screen' && Math.abs(d.thenOpacity - 0.45) < 0.06 && d.order && d.lowest <= d.half, `${d.where} / ${d.then} / ${d.lowest} vs ${d.half}`);
             check(`${what} at ${size}px: no arrow at all, nothing moving, no numbered steps, no I DID IT or Back`, d.arrows === 0 && d.moving === 0 && d.old === 0 && k.primary === null && !k.back && !d.topBar
@@ -1135,6 +1177,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
                 && k.exit === 'Just look at the board' && k.fits && (await obTargets(pg)).length === 0, (await obTargets(pg)).join());
             if (what === 'Safari 26') {
                 if (SHOTS && size === '390') await pg.screenshot({ path: path.join(SHOTS, '43_how_ios.png') });
+                if (SHOTS) await pg.screenshot({ path: path.join(SHOTS, size === '390' ? '47_how_ios_three_icons.png' : `47_how_ios_three_icons_${size}.png`) });
                 // tap-redirect: a tap on a drawn icon goes nowhere; the icons and the "at the bottom" line pulse
                 await pg.click('.ob-safari-dots');
                 await pg.waitForTimeout(150);
@@ -1150,6 +1193,12 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
                 await pg.click('.ob-share-glyph');
                 await pg.waitForTimeout(150);
                 check(`Safari 26 at ${size}px: tapping the drawn Share icon, or the big line, does the same and navigates nowhere`, (await how(pg)).pulse.on && (await card(pg)).step === 'ios-install');
+                await pg.waitForTimeout(2100);
+                await pg.click('.ob-safari-stack');
+                await pg.waitForTimeout(150);
+                const hit3 = await how(pg);
+                check(`Safari 26 at ${size}px: tapping the drawn stacked squares pulses too, the squares turn green with the other icons, and it navigates nowhere`, calmLook(await how(pg)) === false && hit3.pulse.on && hit3.pulse.anim === 'ob-look-pulse'
+                    && hit3.stack.color === 'rgb(0, 255, 0)' && hit3.pulse.color === 'rgb(0, 255, 0)' && (await card(pg)).step === 'ios-install' && hit3.tops.split(',')[0] === d.tops.split(',')[0], JSON.stringify([hit3.pulse, hit3.stack]));
             }
             check(`${what} at ${size}px: no console errors`, errs.length === 0, errs.join(' | '));
             await c.close();
@@ -1162,7 +1211,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         await pg.evaluate(() => document.fonts.ready);
         await pg.waitForTimeout(200);
         const d = await how(pg), k = await card(pg);
-        check(`Chrome on iPhone at ${size}px: its own HOW card (not "Open in Safari"): the same big line, the Share icon only, "at the top right"`, k.step === 'ios-install' && d.lead === LEAD && d.share && !d.dots && d.or === null
+        check(`Chrome on iPhone at ${size}px: its own HOW card (not "Open in Safari"): the same big line, the Share icon only, "at the top right"`, k.step === 'ios-install' && d.lead === LEAD && d.share && !d.dots && !d.stack && d.or === null
             && d.where === 'at the top right' && d.then === 'then tap Add to Home Screen' && d.lowest <= d.half && !k.googleOffered && k.fits && k.primary === null && !/Safari/.test(d.where), JSON.stringify([d.where, d.then]));
         check(`Chrome on iPhone at ${size}px: no arrow, nothing moving`, d.arrows === 0 && d.moving === 0 && d.old === 0);
         if (SHOTS && size === '390') await pg.screenshot({ path: path.join(SHOTS, '43_how_chrome.png') });
@@ -1440,7 +1489,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     // =====================================================================
     {
         // Same Google account on a second device: the name is already known, never asked again.
-        const c = await browser.newContext(PHONE);
+        const c = await rawContext(PHONE);      // no local SDK copy: the offline launch below must get the SDK from the service worker
         await skipIntro(c);
         const pg = await c.newPage();
         const errs = [];
@@ -2100,7 +2149,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     }
 
     // =====================================================================
-    // 15. Build 2026-12-11c: today's Skiing Later time survives a stray tap on the dot
+    // 15. Builds 2026-12-11c/d: the day's Skiing Later time survives a stray tap on the dot, on any device
     // =====================================================================
     {
         // Other people's rows: a laterTime left on a Skiing / Working record must never show.
@@ -2147,10 +2196,10 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         const mine = () => dbGet(`statuses/${uid}`);
         const until = async (test) => { let v; for (let i = 0; i < 40; i++) { v = await mine(); if (v && test(v)) return v; await pg.waitForTimeout(100); } return v; };
         const tapDot = async (times = 1, wait = SETTLE) => { for (let i = 0; i < times; i++) { await pg.click('#status-dot'); await pg.waitForTimeout(120); } await pg.waitForTimeout(wait); };
-        const row = () => pg.evaluate(() => { const t = document.getElementById('time-inline'), shown = !t.hidden && t.getClientRects().length > 0;
+        const row = () => pg.evaluate((me) => { const t = document.getElementById('time-inline'), shown = !t.hidden && t.getClientRects().length > 0;
             return { dot: document.querySelector('#status-dot .status-indicator').className.replace('status-indicator ', '').split(' ')[0], shown, ghost: shown && t.classList.contains('ghost'), value: shown ? t.dataset.value : null,
                 hour: shown ? t.querySelector('#wheel-hour .selected').textContent : null, minute: shown ? t.querySelector('#wheel-minute .selected').textContent : null,
-                x: shown && getComputedStyle(document.getElementById('time-clear')).visibility === 'visible', kept: JSON.parse(localStorage.getItem('skistatus.laterTime')) }; });
+                x: shown && getComputedStyle(document.getElementById('time-clear')).visibility === 'visible', kept: JSON.parse(localStorage.getItem(`skistatus.laterTime.${me}`)) }; }, uid);
         const solid = (r, v) => r.dot === 'later' && r.shown && !r.ghost && r.x && r.value === v && `${r.hour}:${r.minute}` === v;
         const faded = (r) => r.dot === 'later' && r.shown && r.ghost && !r.x;
 
@@ -2168,11 +2217,15 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         await tapDot();
         st = await until((v) => v.status === 'working');
         r = await row();
-        check('tapping the dot away from Later (-> Working): the record carries no time (the rules refuse one there), the digits go', st.status === 'working' && !('laterTime' in st) && Object.keys(st).length === 5 && r.dot === 'working' && !r.shown, JSON.stringify([st, r]));
-        check('...and the time is remembered on this device for this person and Jackson date only', r.kept && r.kept.uid === uid && r.kept.date === today && r.kept.time === '10:30' && Object.keys(r.kept).length === 3, JSON.stringify(r.kept));
+        check('tapping the dot away from Later (-> Working): the day\'s time stays on the record (10:30, riding along like the note), the digits go', st.status === 'working' && st.laterTime === '10:30' && Object.keys(st).length === 6 && r.dot === 'working' && !r.shown, JSON.stringify([st, r]));
+        check('...and the time is also remembered on this device, under this person\'s own key, for this board day only', r.kept && r.kept.date === today && r.kept.time === '10:30' && Object.keys(r.kept).length === 2
+            && await pg.evaluate(() => localStorage.getItem('skistatus.laterTime') === null), JSON.stringify(r.kept));
+        check('...and nobody sees it: Tapper\'s Working row on the board has no time, only the "ago" text', await (async () => { const v = await newPage(PHONE2X); await v.pg.waitForSelector('.column .user-card'); await v.pg.waitForTimeout(600);
+            const t = await v.pg.evaluate(() => { const card = [...document.querySelectorAll('.column .user-card')].find((x) => x.querySelector('.user-name').textContent === 'Tapper'); return card ? [!!card.querySelector('.flap'), card.textContent] : null; });
+            await v.c.close(); return t && t[0] === false && !/10:30/.test(t[1]) && /ago|Just now/.test(t[1]); })());
         await tapDot();
         st = await until((v) => v.status === 'skiing');
-        check('on to Skiing: still no time on the record, "ago" text on the row', st.status === 'skiing' && !('laterTime' in st) && /^(Just now|\d+[mh] ago)$/.test(await pg.textContent('#me-card .last-updated')), JSON.stringify(st));
+        check('on to Skiing: the time still rides along on the record, "ago" text on the row (no digits)', st.status === 'skiing' && st.laterTime === '10:30' && !(await row()).shown && /^(Just now|\d+[mh] ago)$/.test(await pg.textContent('#me-card .last-updated')), JSON.stringify(st));
         await tapDot();
         st = await until((v) => v.status === 'later' && v.laterTime === '10:30');
         r = await row();
@@ -2183,6 +2236,71 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         check('everyone else sees the restored time in flaps on the board (Tapper LATER 10:30)', await seen.pg.waitForFunction(() => [...document.querySelectorAll('.column .user-card')].some((card) => card.querySelector('.user-name').textContent === 'Tapper'
             && card.querySelector('.flap') && card.querySelector('.flap').getAttribute('aria-label') === 'LATER 10:30'), null, { timeout: 5000 }).then(() => true, () => false));
         await seen.c.close();
+
+        // ---- Build 2026-12-11d: the time is on the record, so it comes back on ANY device
+        await tapDot();                         // device A leaves Later -> Working
+        st = await until((v) => v.status === 'working');
+        const tapperEmail = await pg.evaluate(() => JSON.parse(localStorage.getItem(Object.keys(localStorage).find((k) => k.startsWith('firebase:authUser:')))).email);
+        const cB = await browser.newContext(PHONE2X);
+        await skipIntro(cB);
+        const pB = await cB.newPage();
+        const errsB = [];
+        watchConsole(pB, errsB);
+        await pB.goto(APP);
+        await pB.waitForSelector('#me-card');
+        await pB.click('#me-card');
+        await googleSignIn(pB, '#google-btn', tapperEmail);
+        await pB.waitForSelector('#status-dot .status-indicator.working', { timeout: 10000 });
+        await pB.waitForSelector('#me-card:not(.demo)');
+        await pB.waitForTimeout(600);
+        const rowB = () => pB.evaluate(() => { const t = document.getElementById('time-inline'), shown = !t.hidden && t.getClientRects().length > 0;
+            return { dot: document.querySelector('#status-dot .status-indicator').className.replace('status-indicator ', '').split(' ')[0], shown, ghost: shown && t.classList.contains('ghost'), value: shown ? t.dataset.value : null,
+                x: shown && getComputedStyle(document.getElementById('time-clear')).visibility === 'visible', name: document.querySelector('#me-card .user-name').textContent }; });
+        let rb = await rowB();
+        check('device B (same account, never had this time): the row is Working, no digits, although the record carries 10:30', st.laterTime === '10:30' && rb.name === 'Tapper' && rb.dot === 'working' && !rb.shown, JSON.stringify([st, rb]));
+        // nothing on device B may supply the time: only the record can
+        await pB.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('skistatus.laterTime')).forEach((k) => localStorage.removeItem(k)));
+        for (let i = 0; i < 2; i++) { await pB.click('#status-dot'); await pB.waitForTimeout(120); }      // working -> skiing -> later
+        st = await until((v) => v.status === 'later' && v.laterTime === '10:30');
+        await pB.waitForTimeout(SETTLE);
+        rb = await rowB();
+        check('device B returns to Later and gets 10:30 back from the record: solid in the wheels, x showing, saved', st.status === 'later' && st.laterTime === '10:30' && rb.dot === 'later' && rb.shown && !rb.ghost && rb.x && rb.value === '10:30', JSON.stringify([st, rb]));
+        if (SHOTS) { await pB.waitForTimeout(300); await pB.screenshot({ path: path.join(SHOTS, '47_later_restored_other_device.png') }); }
+        await pg.waitForFunction(() => document.getElementById('time-inline').dataset.value === '10:30' && !document.getElementById('time-inline').classList.contains('ghost') && !document.getElementById('time-inline').hidden, null, { timeout: 5000 }).catch(() => {});
+        check('...and device A follows: Later 10:30, solid', solid(await row(), '10:30'), JSON.stringify(await row()));
+        // the x on one device takes it off the record, so it is gone on the other as well
+        await pB.click('#time-clear');
+        st = await until((v) => v.status === 'later' && !('laterTime' in v));
+        await pg.waitForFunction(() => document.getElementById('time-inline').classList.contains('ghost'), null, { timeout: 5000 }).catch(() => {});
+        await tapDot(3);
+        await pg.waitForTimeout(600);
+        st = await mine();
+        r = await row();
+        check('the x on device B removes the time from the record and from device A\'s memory: A goes round the cycle and gets no time back', st.status === 'later' && !('laterTime' in st) && faded(r) && r.kept === null, JSON.stringify([st, r]));
+        check('...nor does it come back on device B', await (async () => { for (let i = 0; i < 3; i++) { await pB.click('#status-dot'); await pB.waitForTimeout(120); } await pB.waitForTimeout(SETTLE + 600); const b = await rowB(); const v = await mine();
+            return b.dot === 'later' && b.shown && b.ghost && !b.x && !('laterTime' in v); })());
+        check('device B: no console errors', errsB.length === 0, errsB.join(' | '));
+        await cB.close();
+
+        // ---- the same phone, another account: each person's remembered time is their own
+        await pg.evaluate((d) => localStorage.setItem('skistatus.laterTime.other-uid', JSON.stringify({ date: d, time: '15:00' })), today);
+        await pg.click('#wheel-hour');          // back to Later 10:30, as the checks below expect
+        st = await until((v) => v.laterTime === '10:30');
+        check('another account\'s remembered time on this phone is neither used nor overwritten', st.laterTime === '10:30' && (await row()).kept.time === '10:30'
+            && await pg.evaluate(() => JSON.parse(localStorage.getItem('skistatus.laterTime.other-uid')).time === '15:00'), JSON.stringify(st));
+        await pg.evaluate(() => localStorage.removeItem('skistatus.laterTime.other-uid'));
+
+        // ---- database rules not published yet (the old rule refuses a time off Later): the save still goes through
+        await setRules(RULES.replace("'updatedAt']) && newData.child('name')", "'updatedAt']) && (!newData.child('laterTime').exists() || newData.child('status').val() === 'later') && newData.child('name')"));
+        await tapDot();
+        st = await until((v) => v.status === 'working');
+        r = await row();
+        check('with the OLD rules still live, leaving Later saves the status without the time: no error banner, the row is Working', st.status === 'working' && !('laterTime' in st) && typeof st.updatedAt === 'number' && r.dot === 'working' && !r.shown
+            && !(await pg.isVisible('#connection-status')), JSON.stringify([st, r, await pg.textContent('#connection-status')]));
+        await tapDot(2);
+        st = await until((v) => v.status === 'later' && v.laterTime === '10:30');
+        check('...and back on Later the time returns from this device\'s memory (10:30), as in build 11c', st.status === 'later' && st.laterTime === '10:30' && solid(await row(), '10:30'), JSON.stringify(st));
+        await setRules(RULES);
 
         // three quick taps (one debounced save) land back on Later with the time
         const before = (await mine()).updatedAt;
@@ -2222,7 +2340,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
 
         // A stored time the wheels cannot show (older builds allowed any minute of the day)
         const stored = async (time) => { await ownerPut(`statuses/${uid}`, { name: 'Tapper', status: 'later', laterTime: time, backcountry: false, date: today, updatedAt: Date.now() });
-            await pg.waitForFunction((t) => JSON.parse(localStorage.getItem('skistatus.laterTime') || '{}').time === t, time, { timeout: 5000 }).catch(() => {}); await pg.waitForTimeout(700); return row(); };
+            await pg.waitForFunction(([t, me]) => JSON.parse(localStorage.getItem(`skistatus.laterTime.${me}`) || '{}').time === t, [time, uid], { timeout: 5000 }).catch(() => {}); await pg.waitForTimeout(700); return row(); };
         const onBoard = async () => { const v = await newPage(PHONE2X); await v.pg.waitForSelector('.column .user-card'); await v.pg.waitForTimeout(600);
             const label = await v.pg.evaluate(() => { const card = [...document.querySelectorAll('.column .user-card')].find((x) => x.querySelector('.user-name').textContent === 'Tapper'); return card && card.querySelector('.flap') ? card.querySelector('.flap').getAttribute('aria-label') : null; });
             await v.c.close(); return label; };
@@ -2283,23 +2401,47 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         // stale or foreign memory is ignored
         await tapDot(2);                        // -> working -> skiing
         await until((v) => v.status === 'skiing');
-        await pg.evaluate((kept) => localStorage.setItem('skistatus.laterTime', JSON.stringify(kept)), { uid, date: yesterday, time: '09:45' });
+        await pg.evaluate(([me, kept]) => localStorage.setItem(`skistatus.laterTime.${me}`, JSON.stringify(kept)), [uid, { date: yesterday, time: '09:45' }]);
         await tapDot();
         await pg.waitForTimeout(600);
         r = await row();
         check('a time remembered YESTERDAY does not appear today: Later with no time', faded(r) && r.value === '10:30' && !('laterTime' in (await mine())), JSON.stringify(r));
         await tapDot(2);
-        await pg.evaluate((kept) => localStorage.setItem('skistatus.laterTime', JSON.stringify(kept)), { uid: 'someone-else', date: today, time: '09:45' });
+        await pg.evaluate((kept) => localStorage.setItem('skistatus.laterTime.someone-else', JSON.stringify(kept)), { date: today, time: '09:45' });
         await tapDot();
         await pg.waitForTimeout(600);
         r = await row();
         check('a time remembered for a different person on this device does not appear', faded(r) && !('laterTime' in (await mine())), JSON.stringify(r));
         await tapDot(2);
-        await pg.evaluate((kept) => localStorage.setItem('skistatus.laterTime', JSON.stringify(kept)), { uid, date: today, time: '<b>9' });
+        await pg.evaluate(([me, kept]) => localStorage.setItem(`skistatus.laterTime.${me}`, JSON.stringify(kept)), [uid, { date: today, time: '<b>9' }]);
         await tapDot();
         await pg.waitForTimeout(600);
         r = await row();
         check('a remembered value that is not a time is ignored', faded(r) && !('laterTime' in (await mine())), JSON.stringify(r));
+        await pg.evaluate(() => localStorage.removeItem('skistatus.laterTime.someone-else'));
+
+        // An older build's single device-wide entry { uid, date, time } is moved to the person's own key on the next start,
+        // and still works as the fallback for a record that carries no time (older builds strip it when leaving Later).
+        await tapDot(2);                        // -> working -> skiing, no time anywhere
+        st = await until((v) => v.status === 'skiing');
+        await pg.evaluate(([me, d]) => { localStorage.removeItem(`skistatus.laterTime.${me}`); localStorage.setItem('skistatus.laterTime', JSON.stringify({ uid: me, date: d, time: '12:00' })); }, [uid, today]);
+        await pg.clock.setFixedTime(new Date());
+        await pg.reload();
+        await pg.waitForSelector('#settings-btn', { state: 'visible' });
+        await pg.waitForSelector('#status-dot .status-indicator.skiing');
+        await pg.waitForSelector('#me-card:not(.demo)');
+        check('older build\'s remembered time: moved to this person\'s own key at start, the old single key removed', !('laterTime' in st) && await pg.evaluate((me) => localStorage.getItem('skistatus.laterTime') === null
+            && JSON.parse(localStorage.getItem(`skistatus.laterTime.${me}`)).time === '12:00', uid));
+        await tapDot();
+        st = await until((v) => v.status === 'later' && v.laterTime === '12:00');
+        check('...and it is what comes back on Later when the record has no time (12:00)', st.status === 'later' && st.laterTime === '12:00' && solid(await row(), '12:00'), JSON.stringify([st, await row()]));
+        await pg.click('#time-clear');
+        await until((v) => !('laterTime' in v));
+        await ownerPut('statuses/seed6/note', 'live once more');
+        await pg.waitForFunction(() => [...document.querySelectorAll('.column .user-note')].some((n) => n.textContent === 'live once more'), null, { timeout: 10000 });
+        await ownerPut('statuses/seed6/note', null);
+        await setClock(pg, new Date(denverInstant(today, 10, 20).getTime() + 30000));
+        await pg.waitForTimeout(400);
 
         // next day: nothing carried over
         await pg.click('#wheel-hour');
@@ -2314,10 +2456,190 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         st = await until((v) => v.date === tomorrow && v.status === 'later');
         r = await row();
         check('next morning: Later starts with no set time (yesterday\'s 10:30 is not brought back)', st.date === tomorrow && st.status === 'later' && !('laterTime' in st) && faded(r), JSON.stringify([st, r]));
-        check('remembered time: no console errors, nothing kept on the device but the one entry', errs.length === 0 && await pg.evaluate(() => Object.keys(localStorage).filter((k) => /later/i.test(k)).join() === '' || Object.keys(localStorage).filter((k) => /later/i.test(k)).join() === 'skistatus.laterTime'), errs.join(' | '));
+        check('remembered time: no console errors, nothing kept on the device but this person\'s one entry', errs.filter((e) => !/PERMISSION_DENIED|permission_denied/i.test(e)).length === 0
+            && await pg.evaluate((me) => ['', `skistatus.laterTime.${me}`].includes(Object.keys(localStorage).filter((k) => /later/i.test(k)).join()), uid), errs.join(' | '));
         await c.close();
         await ownerPut(`statuses/${uid}`, null);
     }
+
+    // =====================================================================
+    // 16. Build 2026-12-11d: the board's day ends at 17:00 in Jackson, not at midnight
+    // =====================================================================
+    {
+        const calToday = denverDate(denverInstant(today, 12, 0)), calTomorrow = addDays(calToday, 1);      // = today / tomorrow; named for clarity below
+        const at = (date, hh, mm) => new Date(denverInstant(date, hh, mm).getTime() + 20000);
+        // Earlier sections leave a few statuses stamped with other days (their own "next morning" checks); this section starts with today's only.
+        for (const [id, row] of Object.entries(await dbGet('statuses'))) if (row.date !== today) await ownerPut(`statuses/${id}`, null);
+        const c = await browser.newContext(PHONE2X);
+        await skipIntro(c);
+        const pg = await c.newPage();
+        const errs = [];
+        watchConsole(pg, errs);
+        await pg.goto(APP);
+        await pg.waitForSelector('#me-card');
+        await pg.click('#me-card');
+        await googleSignIn(pg);
+        await pg.waitForSelector('#name-modal.active');
+        await pg.fill('#name-input', 'Roller');
+        await pg.click('#name-save-btn');
+        await pg.waitForSelector('#status-dot');
+        await pg.waitForSelector('#me-card:not(.demo)');
+        const uid = await dbGet('names/roller');
+        const mine = () => dbGet(`statuses/${uid}`);
+        const until = async (test) => { let v; for (let i = 0; i < 50; i++) { v = await mine(); if (v && test(v)) return v; await pg.waitForTimeout(100); } return v; };
+        const SETTLE = 1700;
+        const me = () => pg.evaluate(() => { const t = document.getElementById('time-inline'), shown = !t.hidden && t.getClientRects().length > 0, hint = document.querySelector('#me-card .me-hint'), ago = document.querySelector('#me-card .last-updated');
+            return { dot: document.querySelector('#status-dot .status-indicator').className.replace('status-indicator ', ''), hint: hint.getClientRects().length > 0, shown, ghost: shown && t.classList.contains('ghost'), value: shown ? t.dataset.value : null,
+                ago: ago.getClientRects().length > 0 ? ago.textContent : null, bc: document.getElementById('bc-toggle').getAttribute('aria-pressed'), note: document.getElementById('me-note').getClientRects().length > 0 ? document.querySelector('#me-note .user-note').textContent : null,
+                message: document.getElementById('board-message').hidden ? '' : document.getElementById('board-message').textContent, legend: document.querySelector('.reset-notice').textContent,
+                legendVisible: document.querySelector('.reset-notice').getClientRects().length > 0, kept: JSON.parse(localStorage.getItem('skistatus.board') || 'null') }; });
+        await pg.waitForFunction(() => localStorage.getItem('skistatus.board') !== null);     // live data is in before the clock moves
+
+        // 16:59: still today's board; a post belongs to today
+        await setClock(pg, at(calToday, 16, 59));
+        await pg.waitForTimeout(300);
+        let names = await boardNames(pg);
+        check('16:59 in Jackson: still today\'s board (Marko, Alice... all there)', names.includes('Marko') && names.includes('Alice') && names.includes('Zoe'), JSON.stringify(names));
+        await pg.click('#status-dot');                           // -> skiing
+        await pg.waitForTimeout(150);
+        await pg.click('#status-dot');                           // -> later, faded suggestion
+        await pg.waitForTimeout(SETTLE);
+        let st = await until((v) => v.status === 'later');
+        let m = await me();
+        check('16:59: a post is stamped with today\'s date; Later suggests 16:45 (the last slot of today)', st.date === calToday && st.status === 'later' && m.ghost && m.value === '16:45', JSON.stringify([st, m]));
+        await pg.click('#wheel-hour');                           // accept 16:45
+        await until((v) => v.laterTime === '16:45');
+        await pg.click('#bc-toggle');
+        await until((v) => v.backcountry === true);
+        await pg.click('#me-card .user-name');
+        await pg.waitForSelector('#note-input:not([hidden])');
+        await pg.fill('#note-input', 'last chair');
+        await pg.keyboard.press('Enter');
+        st = await until((v) => v.note === 'last chair');
+        check('16:59: Later 16:45, BC on and a note, all saved on today\'s record', st.date === calToday && st.laterTime === '16:45' && st.backcountry === true && st.note === 'last chair', JSON.stringify(st));
+
+        // 17:01: the board has rolled over to tomorrow
+        await setClock(pg, at(calToday, 17, 1));
+        await pg.waitForSelector('#status-dot .status-indicator.none', { timeout: 10000 }).catch(() => {});
+        await pg.waitForTimeout(300);
+        names = await boardNames(pg);
+        m = await me();
+        check('17:01: the board is empty without a reload ("No one has posted today."), nobody from today on it', names.length === 0 && m.message === 'No one has posted today.', JSON.stringify([names, m.message]));
+        check('17:01: your own row has reset: empty ring, TAP TO SET, no time digits, no note line, BC switch gone', m.dot === 'none' && m.hint && !m.shown && m.note === null && !(await pg.isVisible('#bc-toggle')), JSON.stringify(m));
+        check('17:01: the legend line says "*Statuses clear at 5pm*" and is on screen', m.legend === '*Statuses clear at 5pm*' && m.legendVisible, m.legend);
+        check('17:01: the copy of the board kept on the phone is now tomorrow\'s (dated tomorrow, empty)', m.kept && m.kept.date === calTomorrow && Object.keys(m.kept.statuses).length === 0, JSON.stringify(m.kept));
+        check('17:01: nothing was deleted: today\'s record is still in the database, it just no longer matches', (await mine()).date === calToday && (await mine()).note === 'last chair');
+        if (SHOTS) { await pg.waitForTimeout(300); await pg.screenshot({ path: path.join(SHOTS, '47_board_after_5pm.png') }); }
+
+        // posting after 17:00 is tomorrow's plan
+        await pg.click('#status-dot');
+        st = await until((v) => v.date === calTomorrow);
+        await pg.waitForTimeout(SETTLE);
+        m = await me();
+        check('17:01: the first tap posts Skiing stamped with TOMORROW\'s date; BC, note and Later time start fresh (off, none, none)', st.date === calTomorrow && st.status === 'skiing' && st.backcountry === false && st.note === undefined
+            && !('laterTime' in st) && m.bc === 'false' && m.note === '', JSON.stringify([st, m]));
+        check('17:01: your Skiing row shows its "ago" text as usual', /^(Just now|\d+[mh] ago)$/.test(m.ago || ''), String(m.ago));      // the clock is faked and the save is stamped by the real server, so the exact age varies
+        await pg.click('#status-dot');                           // -> later
+        await pg.waitForTimeout(SETTLE);
+        st = await until((v) => v.status === 'later');
+        m = await me();
+        check('17:01: Skiing Later suggests 09:00, tomorrow\'s first slot (not a time already gone), faded and unsaved; today\'s 16:45 is not brought back', st.date === calTomorrow && !('laterTime' in st) && m.ghost && m.value === '09:00', JSON.stringify([st, m]));
+        await pg.click('#wheel-hour');
+        st = await until((v) => v.laterTime === '09:00');
+        check('17:01: accepting it saves LATER 09:00 on tomorrow\'s record', st.date === calTomorrow && st.status === 'later' && st.laterTime === '09:00', JSON.stringify(st));
+        for (const [hh, mm] of [[19, 30], [23, 50]]) {
+            await setClock(pg, at(calToday, hh, mm));
+            await pg.waitForTimeout(300);
+            m = await me();
+            check(`${hh}:${mm} the same evening: still tomorrow's board, your Later 09:00 still on it`, m.dot.startsWith('later') && m.shown && !m.ghost && m.value === '09:00' && m.message === '', JSON.stringify(m));
+        }
+        await pg.click('#time-clear');
+        await until((v) => !('laterTime' in v));
+        await pg.waitForTimeout(400);
+        check('23:50 with the time taken off: the suggestion is still 09:00', (await me()).ghost && (await me()).value === '09:00', JSON.stringify(await me()));
+        await pg.click('#wheel-hour');
+        await until((v) => v.laterTime === '09:00');
+
+        // Everyone else, at pinned times. One viewer page; an older build's evening post is in the data too.
+        await ownerPut('names/oldbuild', 'oldb1');
+        await ownerPut('statuses/oldb1', { name: 'Oldbuild', status: 'skiing', backcountry: false, date: calToday, updatedAt: Date.now() });      // build 11c at 18:00: stamped with the calendar date
+        // ...and a post made at 17:00 sharp, with a known age, to read the "ago" text against the pinned clock
+        await ownerPut('names/nightowl', 'owl1');
+        await ownerPut('statuses/owl1', { name: 'Nightowl', status: 'skiing', backcountry: false, date: calTomorrow, updatedAt: denverInstant(calToday, 17, 0).getTime() });
+        const v = await newPage(PHONE2X);
+        await v.pg.waitForSelector('#board-message', { state: 'attached' });
+        await v.pg.waitForFunction(() => localStorage.getItem('skistatus.board') !== null);
+        const seenAt = async (when) => { await setClock(v.pg, when); await v.pg.waitForTimeout(350);
+            return v.pg.evaluate(() => ({ names: [...document.querySelectorAll('.column .user-card')].map((x) => x.querySelector('.user-name').textContent + (x.querySelector('.flap') ? ' ' + x.querySelector('.flap').getAttribute('aria-label') : '')),
+                owl: ([...document.querySelectorAll('.column .user-card')].find((x) => x.querySelector('.user-name').textContent === 'Nightowl') || document.createElement('i')).querySelector('.last-updated')?.textContent || null,
+                message: document.getElementById('board-message').hidden ? '' : document.getElementById('board-message').textContent })); };
+        const EVENING = '["Nightowl","Roller LATER 09:00"]';
+        let seen = await seenAt(at(calToday, 16, 59));
+        check('a viewer at 16:59: today\'s people, and NOT the post made for tomorrow', seen.names.includes('Marko') && seen.names.includes('Oldbuild') && !seen.names.some((n) => n.startsWith('Roller')) && !seen.names.includes('Nightowl'), JSON.stringify(seen));
+        seen = await seenAt(at(calToday, 17, 1));
+        check('a viewer at 17:01: only tomorrow\'s board (Nightowl, Roller LATER 09:00); today\'s people are gone', JSON.stringify(seen.names) === EVENING && seen.message === '', JSON.stringify(seen));
+        check('...relative times keep working across the rollover: the 17:00 post reads "1m ago"', seen.owl === '1m ago', String(seen.owl));
+        check('mixed builds: an older build\'s post made after 17:00 (stamped with the calendar date) is simply not shown, nothing breaks', !seen.names.includes('Oldbuild') && v.errs.length === 0, v.errs.join(' | '));
+        seen = await seenAt(at(calTomorrow, 0, 5));
+        check('a viewer just after midnight: nothing changes at midnight any more (same board, "7h ago")', JSON.stringify(seen.names) === EVENING && seen.owl === '7h ago', JSON.stringify(seen));
+        seen = await seenAt(at(calTomorrow, 10, 0));
+        check('a viewer at 10:00 the next morning: the plans posted the night before are on the board ("17h ago")', JSON.stringify(seen.names) === EVENING && seen.owl === '17h ago', JSON.stringify(seen));
+        seen = await seenAt(at(calTomorrow, 16, 59));
+        check('...and stay until 16:59', JSON.stringify(seen.names) === EVENING, JSON.stringify(seen));
+        seen = await seenAt(at(calTomorrow, 17, 0));
+        check('...and at 17:00 sharp that board clears too', seen.names.length === 0 && seen.message === 'No one has posted today.', JSON.stringify(seen));
+
+        // Daylight saving: the rollover follows Jackson's wall clock (17:00 MST and 17:00 MDT alike)
+        await ownerPut('names', { ...(await dbGet('names')), springday: 'dst1', springnext: 'dst2', fallday: 'dst3', fallnext: 'dst4' });
+        const dstRow = (name, date) => ({ name, status: 'skiing', backcountry: false, date, updatedAt: Date.now() });
+        await ownerPut('statuses/dst1', dstRow('Springday', '2027-03-14'));     // clocks go forward at 02:00 on 2027-03-14
+        await ownerPut('statuses/dst2', dstRow('Springnext', '2027-03-15'));
+        await ownerPut('statuses/dst3', dstRow('Fallday', '2026-11-01'));       // clocks go back at 02:00 on 2026-11-01
+        await ownerPut('statuses/dst4', dstRow('Fallnext', '2026-11-02'));
+        const only = async (date, hh, mm) => (await seenAt(at(date, hh, mm))).names.join();
+        const dst = { satEve: await only('2027-03-13', 17, 1), early: await only('2027-03-14', 1, 30), jumped: await only('2027-03-14', 3, 30), before: await only('2027-03-14', 16, 59), after: await only('2027-03-14', 17, 1),
+            nextBefore: await only('2027-03-15', 16, 59) };
+        check('spring forward (2027-03-14): the evening before at 17:01, and 01:30, 03:30 and 16:59 on the day, all show the 14th\'s board', dst.satEve === 'Springday' && dst.early === 'Springday' && dst.jumped === 'Springday' && dst.before === 'Springday', JSON.stringify(dst));
+        check('spring forward: 17:01 MDT on the 14th is the 15th\'s board, which lasts until 16:59 on the 15th', dst.after === 'Springnext' && dst.nextBefore === 'Springnext', JSON.stringify(dst));
+        const fall = { eve: await only('2026-10-31', 17, 1), early: await only('2026-11-01', 0, 30), before: await only('2026-11-01', 16, 59), after: await only('2026-11-01', 17, 1), monBefore: await only('2026-11-02', 16, 59) };
+        check('fall back (2026-11-01): 17:01 MDT the evening before, 00:30 and 16:59 MST on the day show the 1st\'s board', fall.eve === 'Fallday' && fall.early === 'Fallday' && fall.before === 'Fallday', JSON.stringify(fall));
+        check('fall back: 17:01 MST on the 1st is the 2nd\'s board, until 16:59 on the 2nd', fall.after === 'Fallnext' && fall.monBefore === 'Fallnext', JSON.stringify(fall));
+        check('viewer: no console errors through all the clock changes', v.errs.length === 0, v.errs.join(' | '));
+        await v.c.close();
+
+        // A post made on the spring-forward day itself, either side of 17:00
+        await setClock(pg, at('2027-03-14', 16, 59));
+        await pg.waitForSelector('#status-dot .status-indicator.none', { timeout: 10000 }).catch(() => {});
+        await pg.click('#status-dot');
+        st = await until((v2) => v2.date === '2027-03-14');
+        check('posting at 16:59 on 2027-03-14 (the day the clocks change) is stamped 2027-03-14', st.date === '2027-03-14' && st.status === 'skiing', JSON.stringify(st));
+        await pg.waitForTimeout(SETTLE);
+        await setClock(pg, at('2027-03-14', 17, 1));
+        await pg.waitForSelector('#status-dot .status-indicator.none', { timeout: 10000 }).catch(() => {});
+        await pg.click('#status-dot');
+        st = await until((v2) => v2.date === '2027-03-15');
+        check('posting at 17:01 that day is stamped 2027-03-15', st.date === '2027-03-15' && st.status === 'skiing', JSON.stringify(st));
+        check('5pm rollover: no console errors on the posting phone', errs.length === 0, errs.join(' | '));
+        await c.close();
+
+        // The WHY preview (first visit, iPhone Safari) uses the same board day
+        for (const id of ['dst1', 'dst2', 'dst3', 'dst4', 'oldb1', 'owl1', uid]) await ownerPut(`statuses/${id}`, null);
+        await ownerPut('names/evening', 'eve1');
+        await ownerPut('statuses/eve1', { name: 'Evening', status: 'skiing', backcountry: false, date: calTomorrow, updatedAt: Date.now() });
+        const w = await newPage({ ...PHONE2X, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1' }, null, false, true);
+        await w.pg.waitForSelector('.ob-sample.real .ob-sample-row');
+        const whyAt = async (when) => { await setClock(w.pg, when); await w.pg.waitForTimeout(500);
+            return w.pg.evaluate(() => ({ rows: [...document.querySelectorAll('.ob-sample-row .ob-sample-name')].map((x) => x.textContent), count: (document.querySelector('.ob-sample-count') || {}).textContent })); };
+        let wy = await whyAt(at(calToday, 16, 59));
+        check('WHY preview at 16:59: today\'s people and count ("N on the hill today"), not tomorrow\'s post', wy.rows.length === 3 && !wy.rows.includes('Evening') && /^\d+ on the hill today$/.test(wy.count || ''), JSON.stringify(wy));
+        wy = await whyAt(at(calToday, 17, 1));
+        check('WHY preview at 17:01: tomorrow\'s board only (Evening, "1 on the hill today")', JSON.stringify(wy.rows) === '["Evening"]' && wy.count === '1 on the hill today', JSON.stringify(wy));
+        check('WHY preview: no console errors', w.errs.filter((e) => !/apis\.google\.com/.test(e)).length === 0, w.errs.join(' | '));      // that fetch is refused on purpose here (see newPage)
+        await w.c.close();
+        await ownerPut('statuses/eve1', null);
+        await ownerPut('names/evening', null);
+    }
+
 
     const ctxAnd = await browser.newContext(PHONE);
     await skipIntro(ctxAnd);

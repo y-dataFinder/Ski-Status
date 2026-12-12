@@ -97,7 +97,16 @@ for (const bad of ['25:00', '1:30', '13:60', '1330', '13:30pm', '']) {
     check(`bad laterTime "${bad}" denied`, denied(await db('PUT', `statuses/${a.uid}`, status('Ben', { status: 'later', laterTime: bad }), a.token)));
 }
 check('laterTime as number denied', denied(await db('PUT', `statuses/${a.uid}`, status('Ben', { status: 'later', laterTime: 1330 }), a.token)));
-check('laterTime with status skiing denied', denied(await db('PUT', `statuses/${a.uid}`, status('Ben', { laterTime: '13:30' }), a.token)));
+// Since build 2026-12-11d the day's time may stay on the record under any status (only Later shows it).
+check('laterTime kept with status skiing ok', ok(await db('PUT', `statuses/${a.uid}`, status('Ben', { laterTime: '13:30' }), a.token)));
+check('laterTime kept with status working (+ note, backcountry) ok', ok(await db('PUT', `statuses/${a.uid}`, status('Ben', { status: 'working', laterTime: '09:00', note: 'desk till 3', backcountry: true }), a.token)));
+for (const bad of ['25:00', '1:30', '13:60', '']) {
+    check(`bad laterTime "${bad}" still denied with status skiing`, denied(await db('PUT', `statuses/${a.uid}`, status('Ben', { laterTime: bad }), a.token)));
+}
+check('laterTime as number still denied with status working', denied(await db('PUT', `statuses/${a.uid}`, status('Ben', { status: 'working', laterTime: 1330 }), a.token)));
+check('the record still holds the last good kept time', (await db('GET', `statuses/${a.uid}/laterTime`)).json === '09:00');
+check('older builds: skiing with no laterTime still ok (the time is dropped)', ok(await db('PUT', `statuses/${a.uid}`, status('Ben'), a.token)) && (await db('GET', `statuses/${a.uid}/laterTime`)).json === null);
+check('a status dated tomorrow ok (posted after 17:00; the date rule is format-only)', ok(await db('PUT', `statuses/${a.uid}`, status('Ben', { date: '2026-12-11' }), a.token)));
 check('unknown status value denied', denied(await db('PUT', `statuses/${a.uid}`, status('Ben', { status: 'napping' }), a.token)));
 check('old status value "free" denied', denied(await db('PUT', `statuses/${a.uid}`, status('Ben', { status: 'free' }), a.token)));
 check('bad date denied', denied(await db('PUT', `statuses/${a.uid}`, status('Ben', { date: '12/10/2026' }), a.token)));
@@ -151,7 +160,8 @@ check('case-only rename that leaves the status under the old spelling denied', d
 check('changing only the status name denied', denied(await db('PUT', `statuses/${a.uid}/name`, 'Marko', a.token)));
 check('rename that carries the status name along ok', ok(await rename(a, 'ben', 'Bob', { [`statuses/${a.uid}/name`]: 'Bob' })));
 check('"ben" is free again and B could not be shadowed: status says Bob', (await db('GET', 'names/ben')).json === null && (await db('GET', `statuses/${a.uid}/name`)).json === 'Bob');
-check('flipping status to skiing while laterTime remains denied', denied(await db('PUT', `statuses/${a.uid}/status`, 'skiing', a.token)));
+check('flipping status to skiing while laterTime remains ok (the time rides along)', ok(await db('PUT', `statuses/${a.uid}/status`, 'skiing', a.token)) && (await db('GET', `statuses/${a.uid}/laterTime`)).json === '13:30');
+check('B cannot write a laterTime onto A status', denied(await db('PUT', `statuses/${a.uid}/laterTime`, '10:00', b.token)));
 // 4. profile delete must not orphan the name or the status
 check('profile delete that keeps the name reserved denied', denied(await db('DELETE', `profiles/${a.uid}`, undefined, a.token)));
 check('profile + name delete that leaves a status behind denied', denied(await db('PATCH', '', { 'names/bob': null, [`profiles/${a.uid}`]: null }, a.token)));

@@ -6,7 +6,7 @@
       ".read": true,
       "$uid": {
         ".write": "auth != null && auth.uid === $uid",
-        ".validate": "newData.hasChildren(['name', 'status', 'backcountry', 'date', 'updatedAt']) && (!newData.child('laterTime').exists() || newData.child('status').val() === 'later') && newData.child('name').val() === newData.parent().parent().child('profiles').child($uid).child('name').val()",
+        ".validate": "newData.hasChildren(['name', 'status', 'backcountry', 'date', 'updatedAt']) && newData.child('name').val() === newData.parent().parent().child('profiles').child($uid).child('name').val()",
         "name": {
           ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 20"
         },

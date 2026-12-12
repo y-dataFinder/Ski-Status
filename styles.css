@@ -882,6 +882,7 @@ body.ob-open {
     border-radius: 50%;
     background-color: #3a3a3c;
     color: #ffffff;
+    flex-shrink: 0;
 }
 
 .ob-safari-dots svg {
@@ -889,12 +890,15 @@ body.ob-open {
     height: 34px;
 }
 
-/* the Share glyph as it sits in the browser's bar: bare, no box */
-.ob-share-glyph {
+/* the Share glyph, and the stacked squares, as they sit in the browser's bar: bare, no box */
+.ob-share-glyph,
+.ob-safari-stack {
     display: inline-flex;
+    flex-shrink: 0;
 }
 
-.ob-share-glyph svg {
+.ob-share-glyph svg,
+.ob-safari-stack svg {
     width: 48px;
     height: 48px;
 }

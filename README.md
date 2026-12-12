@@ -98,18 +98,27 @@ is heading up later (and when).
   copied and the button reads `LINK COPIED` for two seconds. Closing the share sheet
   does nothing.
 - **Opens instantly.** The last-seen board and your own name are kept in `localStorage`
-  and painted first, then replaced by live data. Only rows stamped with today's Jackson
-  date are ever drawn, so a kept copy cannot show yesterday. A tap made with no
+  and painted first, then replaced by live data. Only rows stamped with the current board
+  day are ever drawn, so a kept copy cannot show yesterday. A tap made with no
   connection shows at once and is sent when the connection returns (as long as the app
   stays open; a queued tap is lost if the app is closed first).
 - **Updates itself.** A new version downloads in the background, waits while the app is
   in use, and takes over when the app is in the background or next opened. No reload
   prompts.
-- **No daily wipe.** Every status is stamped with the date in Jackson
-  (`America/Denver`). The board shows only statuses stamped with today's date, so
-  yesterday's entries simply stop appearing. Nothing has to run on a schedule. The date
-  comes from Firebase's server clock (device clock + `.info/serverTimeOffset`), so a
-  phone with the wrong date or time still posts into, and shows, the right day.
+- **The board clears at 5pm, with no wipe.** Every status is stamped with the board
+  day: Jackson's calendar date (`America/Denver`) until 17:00 on Jackson's clock, and
+  tomorrow's date from 17:00 on (`boardDay()`, `DAY_ROLL_HOUR`). The board shows only
+  statuses stamped with the current board day, so at 17:00 the day's entries simply
+  stop appearing and the board is empty; nothing is deleted and nothing has to run on
+  a schedule. Anything posted from 17:00 on is tomorrow's plan: it shows straight away
+  on the (now tomorrow's) board and stays until 17:00 the next day, and Skiing Later
+  then suggests 09:00, tomorrow's first slot. The note, the backcountry switch, the
+  remembered Later time, the copy kept on the phone, the WHY preview and its "N on the
+  hill today" count all follow the same board day. The hour is read from Jackson's
+  wall clock, so daylight-saving changes need nothing special. The clock is Firebase's
+  server clock (device clock + `.info/serverTimeOffset`), so a phone with the wrong
+  date or time still posts into, and shows, the right day. The legend line reads
+  "*Statuses clear at 5pm*".
 - **Installable (PWA).** `manifest.webmanifest` + `sw.js`.
 - **Guided install and setup.** On a first visit a full-screen card opens, chosen from
   where the page is running. There are no step counters.
@@ -135,10 +144,12 @@ is heading up later (and when).
     friend". Under it, the icons Share may appear as, drawn the way the browser draws
     them, and a small line saying where to look; then a dimmed "then tap Add to Home
     Screen". The card is chosen from the browser's name (`IOS_VARIANT`):
-    - iPhone Safari, every version: Share "or" the three dots, "at the bottom of
-      Safari". Which of the two a person has depends on the Safari version and on
-      their tab-layout setting (Settings > Apps > Safari), which a web page cannot
-      read, so both are shown and nothing points at a spot on the screen.
+    - iPhone Safari, every version: Share "or" the three dots "or" the stacked
+      squares (three rounded squares on top of each other: a button left of the
+      address bar whose menu holds Share), in one row, "at the bottom of Safari".
+      Which of the three a person has depends on the Safari version and on their
+      tab-layout setting (Settings > Apps > Safari), which a web page cannot read, so
+      all are shown and nothing points at a spot on the screen.
     - Chrome on iPhone, and iPad Safari: the Share icon only, "at the top right".
     Nothing on the card is a button. A tap on the instructions (people tap the drawn
     icons) goes nowhere: for about two seconds the icons and the "where" line turn
@@ -171,8 +182,10 @@ is heading up later (and when).
 | `/names/{nameKey}` | `uid` of the owner | anyone | create: as yourself, if free. delete: owner, once their profile no longer uses it |
 | `/profiles/{uid}` | `{ name, nameKey }` | that user only | that user only |
 
-- `status` is `"skiing"`, `"working"` or `"later"`. `laterTime` is `"HH:MM"` (24h) and
-  only allowed when status is `later`. `date` is `"YYYY-MM-DD"` in America/Denver.
+- `status` is `"skiing"`, `"working"` or `"later"`. `laterTime` is `"HH:MM"` (24h); it is
+  only ever shown while status is `later`, but stays on the record through Skiing and
+  Working so that going back to Later, on any device, brings it back. `date` is the
+  board day, `"YYYY-MM-DD"` (Jackson's date, or tomorrow's from 17:00 on).
   `updatedAt` is the server timestamp. `note` is optional text of 1 to 32 characters;
   no note means no field.
 - `nameKey` is the name lowercased with `.` replaced by `,` (Realtime Database keys
@@ -240,15 +253,22 @@ site.
 Both scripts run only against the emulators and reset the emulator data when they start.
 
 ```bash
-node qc/1_rules_test.mjs                 # 98 rules checks, no dependencies
-node qc/2_ui_test.js [screenshot-dir]    # 453 browser checks, needs the playwright package
+node qc/1_rules_test.mjs                 # 108 rules checks, no dependencies
+node qc/2_ui_test.js [screenshot-dir]    # 507 browser checks, needs the playwright package
                                          # and its full Chromium (npx playwright install chromium)
 ```
+
+The browser suite downloads the three Firebase SDK files from Google's CDN once and
+hands that copy to every page it opens (except the offline-launch check, which must get
+them from the service worker), so one failed CDN fetch on a poor connection no longer
+stops a run. Sign-in checks still load Google's helper from `apis.google.com`.
 
 What they cover:
 
 - **Rules:** public read of `/statuses` and `/names`; profiles private; own-status write
-  allowed; writing or deleting someone else's status denied; bad `laterTime`, unknown
+  allowed; writing or deleting someone else's status denied; a `laterTime` kept on a
+  Skiing or Working status allowed (still format-checked), an older build's write
+  without it still allowed; bad `laterTime`, unknown
   status, bad date, extra fields, missing fields, client-chosen `updatedAt` all denied;
   a note of 1-32 characters allowed on your own status, and too long, empty, not text,
   on someone else's record or with no status under it denied;
@@ -275,13 +295,18 @@ What they cover:
   a second device; board painted from the kept copy with the database unreachable and
   with no connection at all; a kept copy from yesterday not shown; a new service
   worker waiting, then taking over in the background with no reload; blank right side
-  for untimed Later; today's Later time coming back after tapping the dot round the
-  cycle (step by step, three quick taps, after a reload), not coming back after the
+  for untimed Later; the day's Later time staying on the record and coming back after tapping the dot
+  round the cycle (step by step, three quick taps, after a reload, and on a second
+  device signed in to the same account), not coming back on either device after the
   `x`, after a change or removal from another device, from yesterday, for another
-  person, or on the next day; no time shown on someone else's Skiing or Working row
+  person on the same phone, or on the next day; the save still going through under the
+  previous rules; an older build's remembered time moved to the per-account key; no time shown on someone else's Skiing or Working row
   that carries a stored `laterTime` (board and WHY preview); statuses dated yesterday
-  hidden; a row that does not hold its name hidden; date rollover at midnight in
-  Jackson; a viewer in Tokyo, and a phone whose clock is two days fast, still get
+  hidden; a row that does not hold its name hidden; the 17:00 rollover in Jackson with the
+  clock pinned at 16:59 and 17:01 (board empties, own row resets, posts stamped with
+  tomorrow, 09:00 suggested, kept copy and WHY preview follow, nothing changes at
+  midnight, an older build's evening post not shown) including the spring-forward and
+  fall-back dates; the three install icons in one row at 390 and 375px; a viewer in Tokyo, and a phone whose clock is two days fast, still get
   Jackson's real "today"; unreadable profile keeps the known name and retries quietly; the guided
   flow on each path (iPhone Safari, iPad, in-app browser, Chrome on iPhone, Android
   with and without the install prompt, desktop QR, installed app), its resume,
@@ -315,7 +340,8 @@ See SETUP.md for the manual check after cutover.
 6. **Old data is abandoned, not migrated.** Everyone picks a name again after signing in.
    The old `/users` node stays in the database, unreadable, until it is deleted by hand.
 7. **The date on a status is computed in the poster's browser** from the server clock.
-   The rules check its format, not that it is really today, so someone editing the
+   The rules check its format, not that it is really the board day (which is also why
+   the 5pm rollover needed no rules change), so someone editing the
    page's code could post under another date. The worst outcome is their own row
    showing on the wrong day.
 8. **Google is the only way in.** Email-link sign-in was built and then dropped for
@@ -385,25 +411,33 @@ See SETUP.md for the manual check after cutover.
     the row (the "5m ago" text) was left stepping the status as it did before. Your
     own row is one line taller than other people's whenever you have a status, since
     the note line is always there (note or hint).
-20. **Today's Later time is remembered on the device, not on the shared record.** The
-    database rules refuse a `laterTime` on any status other than `later`, and changing
-    the rules means publishing them by hand, so the time is not left on the record
-    while you are Skiing or Working. It is kept in `localStorage`
-    (`skistatus.laterTime`: your uid, the Jackson date, the time) and only counts for
-    the same person on the same Jackson date. While your status is Later the record is
-    the truth: a time set or taken off on another device replaces what this device
-    remembers. What this does not cover: leaving Later on one device and coming back to
-    it on another gives no time there, and a time taken off on another device that this
-    device never saw (it was closed, or you had already moved on to Working there) can
-    still come back here. Covering those needs the time on the record, which needs the
-    rule `laterTime only with status later` relaxed. Nothing else about a status is
-    kept on the device.
+20. **The day's Later time stays on the shared record (build 2026-12-11d).** Like the
+    note, it rides along when the status moves to Skiing or Working, and is shown
+    nowhere unless the status is Later. Going back to Later on any device brings it
+    back; the `x` takes it off the record, so it is gone everywhere. This needed one
+    rule relaxed (`laterTime` only with status `later` was removed; the format check
+    stays). Writes from builds 11b/11c, which never send a time off Later, are still
+    accepted. It is also still remembered in `localStorage`, now per account
+    (`skistatus.laterTime.<uid>`: the board day and the time), as a fallback for a
+    record that has lost it: an older build on another phone strips it when leaving
+    Later, and if the relaxed rules are not published yet the app saves the status
+    again without the time rather than show a failed save. What this still does not
+    cover: a time taken off with the `x` on one device while another device was closed
+    and the record was then rewritten by an older build can come back on that device.
+21. **The board day ends at 17:00 Jackson time (owner decision, build 2026-12-11d).**
+    Assumed consequences: a status set at 16:50 disappears ten minutes later; "today"
+    in the wording ("No one has posted today.", "N on the hill today") was left as it
+    is, although after 17:00 it describes tomorrow's board; the once-a-day dot demo
+    also counts days this way. Mixed builds: a phone still on 11c stamps the calendar
+    date, so its posts between 17:00 and midnight do not show on updated phones (and
+    posts from updated phones in that window do not show on it until midnight). Before
+    17:00 both agree. Nothing errors, and it ends as each phone picks up the update.
 
 ## Customising
 
 - **Colours:** `.status-indicator.skiing / .working / .later` in `styles.css`.
 - **Picker range:** `HOUR_MIN`, `HOUR_MAX`, `MINUTE_STEP` at the top of `app.js`.
-- **Timezone:** `BOARD_TZ` in `app.js`.
+- **Timezone and reset hour:** `BOARD_TZ` and `DAY_ROLL_HOUR` in `app.js`.
 - **After changing shell files:** bump `CACHE` in `sw.js` if you rename or add files.
 - **Hints:** `WHEEL_HINT_TIMES` and `DOT_HINT_TIMES` in `app.js`.
 - **Save delay after a dot tap:** `SAVE_DELAY_MS` in `app.js`.

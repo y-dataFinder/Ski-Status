@@ -32,7 +32,8 @@ const IS_LOCAL_HOST = ['localhost', '127.0.0.1', '[::1]'].includes(location.host
 const EMULATOR = IS_LOCAL_HOST && new URLSearchParams(location.search).get('emulator') === '1';
 const EMULATOR_PROJECT = 'demo-skistatus';
 
-const BOARD_TZ = 'America/Denver';          // "today" is Jackson's date, not the viewer's
+const BOARD_TZ = 'America/Denver';          // the board runs on Jackson's clock, not the viewer's
+const DAY_ROLL_HOUR = 17;                   // the board's day ends at 17:00 in Jackson: from then on it is tomorrow's board
 const STATUSES = ['skiing', 'working', 'later'];
 const HOUR_MIN = 9, HOUR_MAX = 16;          // Later times that can be picked (24h): 09:00 to 16:45...
 const MINUTE_STEP = 15;                     // ...on the quarter hour
@@ -40,13 +41,13 @@ const SUGGEST_STEP = 15;                    // the faded suggestion is the next 
 // Shown in the settings sheet so it is easy to tell which version a phone is running.
 // Bump it (date + a letter) whenever the app's files change; qc/2_ui_test.js checks it
 // is not older than the last commit.
-const BUILD = '2026-12-11c';
+const BUILD = '2026-12-11d';
 // Words of letters / digits / . ' - separated by single spaces (same pattern as the rules).
 const NAME_RE = /^[A-Za-z0-9.'-]+( [A-Za-z0-9.'-]+)*$/;
 const BOARD_KEY = 'skistatus.board';           // last-seen board, painted first on the next launch
 const PROFILE_KEY = 'skistatus.profile';       // own board name, so the row shows before the network answers
-const DEMO_KEY = 'skistatus.demoDay';          // Jackson date the "your dot changes" demo last played
-const LATER_KEY = 'skistatus.laterTime';       // today's Skiing Later time, kept on this device so a stray tap on the dot does not lose it
+const DEMO_KEY = 'skistatus.demoDay';          // board day the "your dot changes" demo last played
+const LATER_KEY = 'skistatus.laterTime';       // the day's Skiing Later time, kept on this device per account (LATER_KEY.<uid>) as a fallback to the shared record
 const WORD_MS = 1200;                          // how long the status word shows after a tap
 // The one-line note under a name ("tram laps"). NOTE_MAX is what fits on one line of your
 // own row on the narrowest phone supported (375px wide) in the note's font; the database
@@ -90,10 +91,10 @@ const IS_ANDROID = /Android/.test(UA);
 // Chrome on iPhone can add to the home screen too (iOS 16.4 and later).
 const IS_IOS_CHROME = IS_IOS && !IN_APP_BROWSER && /CriOS/.test(UA);
 // Which iPhone "how to install" card to show. Only where the browser keeps Share differs:
-//   safari - iPhone Safari: at the bottom, either as the Share button or behind the
-//            three dots. Which one depends on the Safari version AND on the person's
-//            tab-layout setting, and a web page cannot read that setting, so the card
-//            shows both.
+//   safari - iPhone Safari: at the bottom, as the Share button, behind the three dots,
+//            or behind a stacked-squares button left of the address bar. Which one
+//            depends on the Safari version AND on the person's tab-layout setting, and
+//            a web page cannot read that setting, so the card shows all three.
 //   top    - Chrome on iPhone, and iPad Safari: Share is at the top right.
 const IOS_VARIANT = (IS_IOS_CHROME || IS_IPAD) ? 'top' : 'safari';
 // Where this page is running. "Installed" can only be judged for this window: a browser
@@ -153,7 +154,7 @@ const column2 = $('column-2');
 // Instant open: last-seen board + own profile, kept on this device
 // ---------------------------------------------------------------------------
 // The board is painted from these straight away, then replaced by live data. Only rows
-// stamped with today's Jackson date are ever drawn, so an old copy can never show
+// stamped with the current board day are ever drawn, so an old copy can never show
 // yesterday's statuses.
 
 function readStored(key) {
@@ -167,7 +168,7 @@ function writeStored(key, value) {
 
 let cachedProfile = readStored(PROFILE_KEY);       // { uid, name, nameKey } or null
 if (!cachedProfile || typeof cachedProfile.uid !== 'string' || typeof cachedProfile.name !== 'string') cachedProfile = null;
-let cacheDate = '';                                // Jackson date the stored board belongs to
+let cacheDate = '';                                // board day the stored board belongs to
 let lastBoardJson = '';
 {
     const stored = readStored(BOARD_KEY);
@@ -213,20 +214,27 @@ function denverParts(date = new Date(serverNow())) {
     return parts;
 }
 
-// "YYYY-MM-DD" in Jackson, whatever the viewer's own clock/timezone says.
-function denverToday(date) {
+// The board's day, "YYYY-MM-DD", whatever the viewer's own clock/timezone says. It is
+// Jackson's calendar date until 17:00 on Jackson's wall clock and tomorrow's date from
+// then on: the board empties at 5pm, and anything posted in the evening is tomorrow's plan.
+// The hour is read off the wall clock (never a fixed UTC offset), so daylight-saving
+// changes need no special care; "tomorrow" is plain calendar arithmetic.
+function boardDay(date) {
     const p = denverParts(date);
-    return `${p.year}-${p.month}-${p.day}`;
+    const roll = Number(p.hour) >= DAY_ROLL_HOUR ? 1 : 0;
+    return new Date(Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day) + roll)).toISOString().slice(0, 10);
 }
 
 const pad2 = (n) => String(n).padStart(2, '0');
 
-// Next quarter hour in Jackson (never past 23:45).
+// Next quarter hour in Jackson. Once the board has rolled over to tomorrow (17:00), the
+// post is tomorrow's plan, so the suggestion is tomorrow's first slot.
 function defaultLaterTime(date) {
     const p = denverParts(date);
+    if (Number(p.hour) >= DAY_ROLL_HOUR) return { hour: HOUR_MIN, minute: 0 };
     let total = Number(p.hour) * 60 + Number(p.minute);
     total = (Math.floor(total / SUGGEST_STEP) + 1) * SUGGEST_STEP;
-    return toPickable(total);            // early morning suggests 09:00; from 16:30 on it stays 16:45
+    return toPickable(total);            // early morning suggests 09:00; from 16:30 until the 17:00 rollover it stays 16:45
 }
 
 // The nearest time the wheels can show to `total` minutes past midnight: on the grid,
@@ -450,7 +458,7 @@ function stopDemo() {
     if (demoStatus !== null) { demoStatus = null; render(); }
 }
 function maybePlayDemo() {
-    const today = denverToday();
+    const today = boardDay();
     if (readStored(DEMO_KEY) === today) return;
     writeStored(DEMO_KEY, today);
     if (reducedMotion) return;
@@ -597,12 +605,12 @@ const validToday = ([, s], today) => s && typeof s === 'object' && s.date === to
 const todaysRows = (today) => Object.entries(statuses).filter((row) => validToday(row, today) && names[nameKeyOf(row[1].name)] === row[0]);
 
 function render() {
-    const today = denverToday();
+    const today = boardDay();
     lastRenderedDate = today;
     const myUid = user ? user.uid : (!authReady && cachedProfile ? cachedProfile.uid : null);
 
-    // Only statuses stamped with today's Jackson date are on the board. Nothing is ever
-    // wiped: yesterday's entries just stop matching.
+    // Only statuses stamped with the current board day are on the board. Nothing is ever
+    // wiped: at 17:00 in Jackson the earlier entries just stop matching.
     // A row must also hold the reservation for the name it shows (/names), so two people
     // can never appear under the same name. The rules enforce this too.
     const valid = (row) => validToday(row, today);
@@ -814,24 +822,38 @@ let placing = false;            // true while the code (not a finger) is positio
 let timeWriteTimer = null;
 let ghostWasShowing = false;    // was the faded suggestion on screen at the last render?
 
-// Today's Skiing Later time is remembered on this device, so tapping the dot away from
-// Later (easy to do by accident) and back again brings the time back. It is kept here and
-// not on the shared record because the database rules refuse a laterTime on any status
-// other than Later. One entry: { uid, date, time }; it only counts for the same person on
-// the same Jackson date, so it resets with the day like the status does.
+// The day's Skiing Later time lasts the day, like the note: it stays on the shared record
+// when the status moves off Later (it is only ever SHOWN while the status is Later), so
+// tapping the dot away from Later and back - on this device or any other - brings the time
+// back. It is also remembered on this device, as a fallback for a record that lost it (an
+// older build strips it when leaving Later). One entry per account, { date, time }, under
+// LATER_KEY.<uid>: it only counts on the same board day, so it resets with the status.
+const LATER_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const laterKey = () => `${LATER_KEY}.${user.uid}`;
+// Builds before 2026-12-11d kept one entry for the whole device, { uid, date, time }.
+{
+    const old = readStored(LATER_KEY);
+    if (old && typeof old.uid === 'string' && /^[\w-]+$/.test(old.uid)) writeStored(`${LATER_KEY}.${old.uid}`, { date: old.date, time: old.time });
+    writeStored(LATER_KEY, null);
+}
 function rememberedLaterTime() {
-    const kept = readStored(LATER_KEY);
-    return user && kept && kept.uid === user.uid && kept.date === denverToday() && /^([01]\d|2[0-3]):[0-5]\d$/.test(kept.time || '') ? kept.time : null;
+    const kept = user && readStored(laterKey());
+    return kept && kept.date === boardDay() && LATER_RE.test(kept.time || '') ? kept.time : null;
 }
 // `time` null forgets it (the x was tapped: a time taken off on purpose must not come back).
 function rememberLaterTime(time) {
-    if (user) writeStored(LATER_KEY, time ? { uid: user.uid, date: denverToday(), time } : null);
+    if (user) writeStored(laterKey(), time ? { date: boardDay(), time } : null);
 }
-// While your status IS Later, the record is the truth about the time, whichever device
-// set or removed it; what is remembered here follows it.
+// The time on today's record, whatever the status is (null if there is none).
+const recordLaterTime = (mine) => (mine && LATER_RE.test(mine.laterTime || '') ? mine.laterTime : null);
+// The record is the truth about the time, whichever device set or removed it; what is
+// remembered here follows it. While the status is Later that includes "no time" (the x).
+// On another status a record without a time says nothing (an older build wrote it), so
+// what is remembered here is kept.
 function followLaterTime(mine) {
-    if (!mine || mine.status !== 'later') return;
-    const time = /^\d\d:\d\d$/.test(mine.laterTime || '') ? mine.laterTime : null;
+    if (!mine) return;
+    const time = recordLaterTime(mine);
+    if (!time && mine.status !== 'later') return;
     if (time !== rememberedLaterTime()) rememberLaterTime(time);
 }
 
@@ -846,10 +868,11 @@ function setMine(status, laterTime = null, backcountry = false, delay = 0, note)
     // A new day's first status starts without one (yesterday's status does not count).
     const keptNote = note === undefined ? noteOf(myStatusToday()) : cleanNote(note);
     if (!pendingEntry) pendingRevert = statuses[uid];
-    pendingEntry = { name: profile.name, status, backcountry, date: denverToday() };
-    if (status === 'later' && laterTime) pendingEntry.laterTime = laterTime;
+    pendingEntry = { name: profile.name, status, backcountry, date: boardDay() };
+    // The time rides along on every status (see rememberedLaterTime); only Later shows it.
+    if (laterTime) pendingEntry.laterTime = laterTime;
     // Every Later save is the latest word on the time: a time is remembered, no time forgets it.
-    if (status === 'later') rememberLaterTime(laterTime || null);
+    if (status === 'later' || laterTime) rememberLaterTime(laterTime || null);
     if (keptNote) pendingEntry.note = keptNote;
     statuses = { ...statuses, [uid]: { ...pendingEntry, updatedAt: serverNow() } };
     clearTimeout(writeTimer);
@@ -866,6 +889,15 @@ function flushWrite() {
     pendingEntry = null;
     // The SDK also queues this while briefly offline.
     set(ref(db, `statuses/${uid}`), entry).catch((err) => {
+        // Database rules from before build 2026-12-11d refuse a time on any status but Later.
+        // Until the new rules are published, save the same status without the time (this
+        // device still remembers it), so nobody sees a failed save over it.
+        if (entry.laterTime && entry.status !== 'later' && err && (err.code === 'PERMISSION_DENIED' || /permission/i.test(err.message || ''))) {
+            const { laterTime, ...plain } = entry;
+            return set(ref(db, `statuses/${uid}`), plain);
+        }
+        throw err;
+    }).catch((err) => {
         console.error('Saving status failed:', err);
         if (pendingEntry) return;               // a newer change is already on its way
         const copy = { ...statuses };
@@ -880,7 +912,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) flush
 window.addEventListener('pagehide', flushWrite);
 
 // Each tap on the dot moves to the next status. Backcountry stays as it is, and coming
-// back to Later brings back the time set earlier today (if it was not taken off with the x).
+// back to Later brings back the time set earlier in the day (if it was not taken off with the x).
 const NEXT_STATUS = { skiing: 'later', later: 'working', working: 'skiing' };
 function cycleStatus() {
     if (!authReady) { pendingTaps += 1; return; }       // held until sign-in state has loaded
@@ -898,8 +930,8 @@ function cycleStatus() {
     clearTimeout(timeWriteTimer);
     // Backcountry stays as it is for the rest of the day; a new day's first status starts
     // with it off (`mine` is null then, because yesterday's status does not count).
-    followLaterTime(mine);      // leaving Later: what it says now (a time, or none) is what comes back
-    setMine(next, next === 'later' ? rememberedLaterTime() : null, Boolean(mine && mine.backcountry), SAVE_DELAY_MS);
+    followLaterTime(mine);      // what the record says now (a time, or on Later none) is what comes back
+    setMine(next, recordLaterTime(mine) || rememberedLaterTime(), Boolean(mine && mine.backcountry), SAVE_DELAY_MS);
 }
 // The dot changes the status. The name area (the whole name cell, blank stretch included,
 // and the note line under it) opens the note field once there is a status to hang a note
@@ -1194,7 +1226,7 @@ function listen(path, onData) {
         render();
     }, (err) => {
         console.warn(`Listener on /${path} stopped, retrying:`, err && err.code);
-        if (cacheDate !== denverToday() && !(statusesLoaded && namesLoaded)) boardError = "Can't load the board. Retrying...";
+        if (cacheDate !== boardDay() && !(statusesLoaded && namesLoaded)) boardError = "Can't load the board. Retrying...";
         render();
         setTimeout(attach, delay);
         delay = Math.min(delay * 2, 60000);
@@ -1303,11 +1335,11 @@ onAuthStateChanged(auth, (nextUser) => {
 });
 
 // Keep "today" honest: re-check when the tab comes back, and on a slow tick so the board
-// empties itself when the date rolls over in Jackson (the tick also refreshes "5m ago").
+// empties itself when the board day rolls over (17:00 in Jackson; the tick also refreshes "5m ago").
 document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
 window.addEventListener('pageshow', render);
 setInterval(() => {
-    if (document.hidden && denverToday() === lastRenderedDate) return;
+    if (document.hidden && boardDay() === lastRenderedDate) return;
     render();
 }, 30000);
 
@@ -1364,7 +1396,7 @@ function saveOnboard(patch) {
 
 function myStatusToday() {
     const s = user && statuses[user.uid];
-    return s && s.date === denverToday() && STATUSES.includes(s.status) ? s : null;
+    return s && s.date === boardDay() && STATUSES.includes(s.status) ? s : null;
 }
 
 // Which card applies right now. Browser paths resume from the remembered step; the
@@ -1414,11 +1446,15 @@ const goToStep = (step) => { saveOnboard({ step }); renderOnboard(); };
 // iPhone, HOW (the two or three buttons to tap, as big icons).
 // ---------------------------------------------------------------------------
 const ICON_MORE = '<svg viewBox="0 0 48 48" fill="currentColor" aria-hidden="true"><circle cx="10" cy="24" r="4"/><circle cx="24" cy="24" r="4"/><circle cx="38" cy="24" r="4"/></svg>';
-// HOW, per variant: whether Share may also be the three dots, and where to look for it.
+// HOW, per variant: whether Share may also sit behind the three dots or the stacked squares, and where to look for it.
 const IOS_HOW = {
     safari: { dots: true, where: 'at the bottom of Safari' },
     top: { dots: false, where: 'at the top right' },
 };
+// Three rounded squares stacked on each other: the button some Safari layouts put to the
+// left of the address bar. Its menu holds Share.
+const ICON_STACK = '<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<rect x="18" y="18" width="24" height="24" rx="5"/><path d="M34 12H16a4 4 0 0 0-4 4v18"/><path d="M28 6H10a4 4 0 0 0-4 4v18"/></svg>';
 // Made-up people, so nobody mistakes the preview for the real board.
 const SAMPLE_BOARD = [['skiing', 'ALEX', 'SKIING'], ['later', 'SAM', '@ 10:30'], ['working', 'JO', 'WORKING']];
 
@@ -1478,7 +1514,7 @@ function paintWhyReal(board, rows) {
 function updateWhy() {
     const board = document.getElementById('ob-why-board');
     if (!board || whyMode === 'example') return;          // once the example is up it stays (no late jump)
-    const today = denverToday();
+    const today = boardDay();
     const live = statusesLoaded && namesLoaded && !boardError;
     if (!live && !earlyLoaded && cacheDate !== today) return;      // nothing known yet: the timer decides
     const rows = todaysRows(today);
@@ -1516,7 +1552,8 @@ function buildHow(variant) {
     wrap.innerHTML = `<p class="ob-lead">Share this page like you're texting it to a friend</p>`
         + `<div class="ob-look"><div class="ob-icons">`
         + `<span class="ob-share-glyph">${ICON_SHARE}</span><span class="sr-only">the Share button</span>`
-        + (dots ? `<span class="ob-or">or</span><span class="ob-safari-dots">${ICON_MORE}</span><span class="sr-only">the three dots</span>` : '')
+        + (dots ? `<span class="ob-or">or</span><span class="ob-safari-dots">${ICON_MORE}</span><span class="sr-only">the three dots</span>`
+            + `<span class="ob-or">or</span><span class="ob-safari-stack">${ICON_STACK}</span><span class="sr-only">the stacked squares</span>` : '')
         + `</div><p class="ob-where">${where}</p></div>`
         + `<p class="ob-then">then tap ${ICON_ADD} Add to Home Screen</p>`;
     // People tap the drawn icons on this page instead of the browser's real button. A tap
