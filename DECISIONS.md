@@ -65,3 +65,5 @@
 2026-12-11 | BEN | status-note | Add faint "+ note" hint under your own name when you have no note; whole name area opens the note editor (status changes stay on the dot) | Builder found no discoverability cue and a small tap target | app.js
 2026-12-11 | BEN | onboarding | WHY real-board preview reads /statuses without waiting for Firebase Auth startup | On slow iPhone networks the auth helper fetch (~1.9 s) made first-time visitors see the EXAMPLE board | app.js
 2026-12-11 | BEN | hosting | Keep the GitHub Pages URL for now; move to Firebase Hosting (skistatus.web.app) not now | Not a priority today; cost of moving grows with each install | DECISIONS.md
+2026-12-11 | BEN | later-time | Remember the Skiing Later time for the day so an accidental status change does not erase it; switching back to Later restores it | Status is easy to change by accident | app.js
+2026-12-11 | BEN | later-time | Time wheel: hours 9 to 16 only, minutes in 15-minute steps (00/15/30/45) | Matches lift hours; fewer, faster choices | app.js
