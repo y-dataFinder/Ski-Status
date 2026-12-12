@@ -388,7 +388,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     check('Later saves at once with NO time', !('laterTime' in st) && Object.keys(st).length === 5, JSON.stringify(st));
     check('after the roll: stopped, settled on "@ 12:15" (next quarter hour in Jackson), still faded, nothing saved by it', t0.roll === 'false,false' && t0.shown && t0.ghost && t0.value === '12:15' && t0.at
         && t0.opacity < 0.5 && t0.hour === '12' && t0.minute === '15' && !t0.clear && t0.centred && !('laterTime' in (await myStatus())), JSON.stringify(t0));
-    check('full ranges in single steps: hours 00-23, minutes 00-59', t0.options.length === 24 && t0.options[0] === '00' && t0.options[23] === '23' && t0.mOptions.length === 60 && t0.mOptions[0] === '00' && t0.mOptions[1] === '01' && t0.mOptions[59] === '59');
+    check('only the hours 09 to 16 and the minutes 00, 15, 30, 45 can be picked', t0.options.join() === '09,10,11,12,13,14,15,16' && t0.mOptions.join() === '00,15,30,45');
     check('the digits are split-flap tiles in scroll-snap boxes, focusable listboxes', t0.tiles === 2 && t0.snap.startsWith('y') && t0.role === 'listbox' && t0.tab === 0, JSON.stringify(t0.snap));
     check('neighbouring values peek in faintly above and below (11 / 13 around 12), so it reads as scrollable', t0.above === '11' && t0.below === '13' && t0.peekAbove >= 8 && t0.peekBelow >= 8
         && t0.peekAbove < t0.rowH && t0.peekOpacity < 0.5 && t0.hh > t0.rowH, `${t0.peekAbove} ${t0.peekBelow} ${t0.peekOpacity}`);
@@ -413,29 +413,35 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     const drag = async (id, rows) => { const c = await centre(id); await cdp.send('Input.synthesizeScrollGesture', { x: c.x, y: c.y, yDistance: -rows * ROW, gestureSourceType: 'touch', speed: 200 }); };
     await spin('#wheel-hour', 1);
     check('mouse wheel on the hour digits: 12 -> 13, snaps, saves itself', await settles('13:15') && await saves('13:15'), await tp());
-    check('after settling the digits rest exactly on a value, centred', (await ti()).scrollTop === 13 * ROW && (await ti()).hour === '13' && (await ti()).centred);
+    check('after settling the digits rest exactly on a value, centred', (await ti()).scrollTop === (13 - 9) * ROW && (await ti()).hour === '13' && (await ti()).centred);
     await drag('#wheel-minute', 1);
-    check('touch drag on the minute digits: single-minute steps (15 -> 16), saves itself', await settles('13:16') && await saves('13:16'), await tp());
+    check('touch drag on the minute digits: quarter-hour steps (15 -> 30), saves itself', await settles('13:30') && await saves('13:30'), await tp());
     await drag('#wheel-hour', -3);
-    check('touch drag on the hour digits: 13 -> 10', await settles('10:16') && await saves('10:16'), await tp());
+    check('touch drag on the hour digits: 13 -> 10', await settles('10:30') && await saves('10:30'), await tp());
     await page.focus('#wheel-hour');
     await page.keyboard.press('End');
-    check('keyboard: End -> 23', await settles('23:16'), await tp());
+    check('keyboard: End -> 16 (the last hour)', await settles('16:30'), await tp());
     await page.keyboard.press('ArrowDown');
     await page.waitForTimeout(400);
-    check('non-looping: stays on 23 past the end', (await tp()) === '23:16');
+    check('non-looping: stays on 16 past the end (no wrap round to 09)', (await tp()) === '16:30');
     await page.keyboard.press('Home');
-    check('keyboard: Home -> 00', await settles('00:16'), await tp());
-    for (let k = 0; k < 14; k++) await page.keyboard.press('ArrowDown');
+    check('keyboard: Home -> 09 (the first hour)', await settles('09:30'), await tp());
     await page.keyboard.press('ArrowUp');
-    check('keyboard: ArrowDown x14, ArrowUp -> 13', await settles('13:16'), await tp());
+    await page.waitForTimeout(400);
+    check('non-looping: stays on 09 before the start (no wrap round to 16)', (await tp()) === '09:30');
+    for (let k = 0; k < 5; k++) await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowUp');
+    check('keyboard: ArrowDown x5, ArrowUp -> 13', await settles('13:30'), await tp());
     await page.focus('#wheel-minute');
     await page.keyboard.press('End');
-    check('keyboard on minutes: End -> 59 (23:59 is reachable)', await settles('13:59') && await saves('13:59'), await tp());
+    check('keyboard on minutes: End -> 45 (the last quarter)', await settles('13:45') && await saves('13:45'), await tp());
+    await page.keyboard.press('ArrowDown');
+    await page.waitForTimeout(400);
+    check('minutes do not loop either: stays on 45', (await tp()) === '13:45');
     await page.keyboard.press('Home');
     check('keyboard on minutes: Home -> 00', await settles('13:00'), await tp());
-    for (let k = 0; k < 10; k++) await page.keyboard.press('PageDown');
-    check('minutes to 30 (PageDown x10); saved', await settles('13:30') && await saves('13:30'), await tp());
+    for (let k = 0; k < 2; k++) await page.keyboard.press('ArrowDown');
+    check('minutes to 30 (ArrowDown x2); saved', await settles('13:30') && await saves('13:30'), await tp());
     await page.waitForTimeout(500);
     st = await myStatus();
     check('saved status has the right shape', st.name === 'Ben M.' && st.status === 'later' && st.laterTime === '13:30' && st.backcountry === true && st.date === today && Object.keys(st).length === 6, JSON.stringify(st));
@@ -444,7 +450,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     // dragging the digits must not scroll the page (short viewport so the page can scroll)
     await page.setViewportSize({ width: 390, height: 420 });
     await page.evaluate(() => window.scrollTo(0, 0));
-    await page.focus('#wheel-hour'); await page.keyboard.press('End'); await settles('23:30');
+    await page.focus('#wheel-hour'); await page.keyboard.press('End'); await settles('16:30');
     await page.waitForTimeout(500);
     await drag('#wheel-hour', 4);                      // already at the last value: nothing left to scroll inside
     await page.waitForTimeout(300);
@@ -454,7 +460,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     check('dragging on the digits does not scroll the page (the same drag elsewhere does)', pageY1 === 0 && pageY2 > 50, `${pageY1} ${pageY2}`);
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.focus('#wheel-hour'); for (let k = 0; k < 10; k++) await page.keyboard.press('ArrowUp');
+    await page.focus('#wheel-hour'); for (let k = 0; k < 3; k++) await page.keyboard.press('ArrowUp');
     check('back to 13:30', await settles('13:30') && await saves('13:30'));
 
     await page.click('#bc-toggle');
@@ -485,16 +491,18 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
     await shot(page, '5_later_no_time.png');
     // the suggestion follows Jackson's clock: always the next quarter hour, never past 23:45
     const ghostAt = async (hh, mm) => { await setClock(page, new Date(denverInstant(today, hh, mm).getTime() + 30000)); await page.waitForTimeout(250); return tp(); };
-    check('suggestion at 03:00 in Jackson is 03:15 (no 06:00 floor any more)', (await ghostAt(3, 0)) === '03:15', await tp());
-    check('suggestion at 20:10 is 20:15 (no 18:45 ceiling any more)', (await ghostAt(20, 10)) === '20:15', await tp());
+    check('suggestion at 03:00 in Jackson is 09:00 (the first time that can be picked)', (await ghostAt(3, 0)) === '09:00', await tp());
+    check('suggestion at 08:50 is 09:00', (await ghostAt(8, 50)) === '09:00', await tp());
+    check('suggestion at 09:05 is 09:15', (await ghostAt(9, 5)) === '09:15', await tp());
     check('on the quarter hour the suggestion is the next one (12:15 -> 12:30)', (await ghostAt(12, 15)) === '12:30', await tp());
-    check('late at night it stays at 23:45 (23:50 -> 23:45)', (await ghostAt(23, 50)) === '23:45', await tp());
+    check('suggestion at 16:20 is 16:30', (await ghostAt(16, 20)) === '16:30', await tp());
+    check('from 16:30 on it stays at 16:45, the last time that can be picked (16:31, 20:10, 23:50)', (await ghostAt(16, 31)) === '16:45' && (await ghostAt(20, 10)) === '16:45' && (await ghostAt(23, 50)) === '16:45', await tp());
     await setClock(page, NOON07);
     await page.waitForTimeout(400);
     check('none of that was saved', !('laterTime' in (await myStatus())) && (await tp()) === '12:15');
     // accept by scrolling
     await spin('#wheel-minute', 1);
-    check('scrolling the faded digits accepts and saves in one go (12:15 -> 12:16)', await settles('12:16') && await saves('12:16') && !(await ti()).ghost, await tp());
+    check('scrolling the faded digits accepts and saves in one go (12:15 -> 12:30)', await settles('12:30') && await saves('12:30') && !(await ti()).ghost, await tp());
 
     // Skiing again (two taps: later -> working -> skiing)
     await dotTo(page, 'skiing');
@@ -1585,6 +1593,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         await pg.click('#name-save-btn');
         await pg.waitForSelector('#status-dot');
         await pg.waitForSelector('#me-card:not(.demo)');
+        await setClock(pg, NOON07);        // suggestion 12:15: room to drag both ways inside 09:00-16:45, whenever the suite runs
         await pg.tap('#me-card .user-name');            // skiing
         await tapRow(pg, true);            // later (the dot: with a status set, the name area opens the note field)
         await pg.waitForFunction(() => document.getElementById('time-inline').getClientRects().length > 0, null, { timeout: 4000 });
@@ -2088,6 +2097,226 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         }
         await ownerPut('statuses', everyone);
         for (const seed of ['seed1', 'seed2', 'seed3']) await ownerPut(`statuses/${seed}/note`, null);
+    }
+
+    // =====================================================================
+    // 15. Build 2026-12-11c: today's Skiing Later time survives a stray tap on the dot
+    // =====================================================================
+    {
+        // Other people's rows: a laterTime left on a Skiing / Working record must never show.
+        // (The rules refuse such a record; it is seeded with the owner token to prove the
+        // display does not depend on that.)
+        const everyone = await dbGet('statuses');
+        await ownerPut('statuses', { seed1: { ...everyone.seed1, laterTime: '09:15' }, seed2: everyone.seed2, seed3: { ...everyone.seed3, laterTime: '14:45' } });
+        const o = await newPage(PHONE2X);
+        await o.pg.waitForSelector('.column .user-card');
+        await o.pg.waitForTimeout(600);
+        const others = await o.pg.$$eval('.column .user-card', (cards) => cards.map((card) => ({ name: card.querySelector('.user-name').textContent, text: card.textContent, label: card.getAttribute('aria-label') || '',
+            flap: card.querySelectorAll('.flap').length, ago: card.querySelectorAll('.last-updated').length })));
+        const other = (name) => others.find((x) => x.name === name);
+        check('board: a Skiing row and a Working row that carry a stored laterTime show no time, only "ago" (Marko 09:15, Alice 14:45)', other('Marko') && other('Alice') && [other('Marko'), other('Alice')].every((x) => !/\d\d:\d\d|@|LATER/.test(x.text + x.label) && x.flap === 0 && x.ago === 1)
+            && !/09:15|14:45/.test(await o.pg.evaluate(() => document.body.innerText + document.body.innerHTML)), JSON.stringify(others));
+        check('...while a real Later row still shows its time (Wolfgang LATER 13:30)', await o.pg.$eval('.column .flap', (e) => e.getAttribute('aria-label')) === 'LATER 13:30');
+        await o.c.close();
+        const w = await newPage({ ...PHONE2X, userAgent: UA_IOS26 }, null, false, true);
+        await w.pg.waitForSelector('.ob-sample.real .ob-sample-row');
+        await w.pg.waitForTimeout(600);
+        const why = await w.pg.$$eval('.ob-sample-row', (rs) => rs.map((r) => r.textContent));
+        check('WHY preview: the same rows show no time either (SKIING / WORKING), Later still shows "@ 13:30"', why.length === 3 && why.some((t) => /Marko/.test(t) && /SKIING/.test(t)) && why.some((t) => /Alice/.test(t) && /WORKING/.test(t))
+            && why.some((t) => /@\s*13:30/.test(t)) && !/09:15|14:45/.test(await w.pg.evaluate(() => document.body.innerText + document.body.innerHTML)), JSON.stringify(why));
+        await w.c.close();
+        await ownerPut('statuses', everyone);
+
+        // Your own row
+        const c = await browser.newContext(PHONE2X);
+        await skipIntro(c);
+        const pg = await c.newPage();
+        const errs = [];
+        watchConsole(pg, errs);
+        await pg.goto(APP);
+        await pg.waitForSelector('#me-card');
+        await pg.click('#me-card');
+        await googleSignIn(pg);
+        await pg.waitForSelector('#name-modal.active');
+        await pg.fill('#name-input', 'Tapper');
+        await pg.click('#name-save-btn');
+        await pg.waitForSelector('#status-dot');
+        await pg.waitForSelector('#me-card:not(.demo)');
+        const uid = await dbGet('names/tapper');
+        const SETTLE = 1700;                    // the status word goes (1.2s) and the debounced save (0.8s) lands
+        const mine = () => dbGet(`statuses/${uid}`);
+        const until = async (test) => { let v; for (let i = 0; i < 40; i++) { v = await mine(); if (v && test(v)) return v; await pg.waitForTimeout(100); } return v; };
+        const tapDot = async (times = 1, wait = SETTLE) => { for (let i = 0; i < times; i++) { await pg.click('#status-dot'); await pg.waitForTimeout(120); } await pg.waitForTimeout(wait); };
+        const row = () => pg.evaluate(() => { const t = document.getElementById('time-inline'), shown = !t.hidden && t.getClientRects().length > 0;
+            return { dot: document.querySelector('#status-dot .status-indicator').className.replace('status-indicator ', '').split(' ')[0], shown, ghost: shown && t.classList.contains('ghost'), value: shown ? t.dataset.value : null,
+                hour: shown ? t.querySelector('#wheel-hour .selected').textContent : null, minute: shown ? t.querySelector('#wheel-minute .selected').textContent : null,
+                x: shown && getComputedStyle(document.getElementById('time-clear')).visibility === 'visible', kept: JSON.parse(localStorage.getItem('skistatus.laterTime')) }; });
+        const solid = (r, v) => r.dot === 'later' && r.shown && !r.ghost && r.x && r.value === v && `${r.hour}:${r.minute}` === v;
+        const faded = (r) => r.dot === 'later' && r.shown && r.ghost && !r.x;
+
+        // 10:20 in Jackson, so the faded suggestion is 10:30
+        await setClock(pg, new Date(denverInstant(today, 10, 20).getTime() + 30000));
+        await tapDot(2);                        // none -> skiing -> later
+        let r = await row();
+        check('setup: Later with no time, faded suggestion 10:30, nothing remembered', faded(r) && r.value === '10:30' && r.kept === null && !('laterTime' in (await mine())), JSON.stringify(r));
+        await pg.click('#wheel-hour');          // accept the suggestion
+        let st = await until((v) => v.laterTime === '10:30');
+        r = await row();
+        check('setup: Later 10:30 saved and shown solid', st.status === 'later' && st.laterTime === '10:30' && solid(r, '10:30'), JSON.stringify([st, r]));
+
+        // the stray tap, then back round to Later
+        await tapDot();
+        st = await until((v) => v.status === 'working');
+        r = await row();
+        check('tapping the dot away from Later (-> Working): the record carries no time (the rules refuse one there), the digits go', st.status === 'working' && !('laterTime' in st) && Object.keys(st).length === 5 && r.dot === 'working' && !r.shown, JSON.stringify([st, r]));
+        check('...and the time is remembered on this device for this person and Jackson date only', r.kept && r.kept.uid === uid && r.kept.date === today && r.kept.time === '10:30' && Object.keys(r.kept).length === 3, JSON.stringify(r.kept));
+        await tapDot();
+        st = await until((v) => v.status === 'skiing');
+        check('on to Skiing: still no time on the record, "ago" text on the row', st.status === 'skiing' && !('laterTime' in st) && /^(Just now|\d+[mh] ago)$/.test(await pg.textContent('#me-card .last-updated')), JSON.stringify(st));
+        await tapDot();
+        st = await until((v) => v.status === 'later' && v.laterTime === '10:30');
+        r = await row();
+        check('tapping through back to Later brings 10:30 back: solid in the time wheels, x showing, saved on the record again', st.status === 'later' && st.laterTime === '10:30' && solid(r, '10:30'), JSON.stringify([st, r]));
+        if (SHOTS) { await pg.waitForTimeout(300); await pg.screenshot({ path: path.join(SHOTS, '46_later_restored.png') }); }
+        const seen = await newPage(PHONE2X);
+        await seen.pg.waitForSelector('.column .user-card');
+        check('everyone else sees the restored time in flaps on the board (Tapper LATER 10:30)', await seen.pg.waitForFunction(() => [...document.querySelectorAll('.column .user-card')].some((card) => card.querySelector('.user-name').textContent === 'Tapper'
+            && card.querySelector('.flap') && card.querySelector('.flap').getAttribute('aria-label') === 'LATER 10:30'), null, { timeout: 5000 }).then(() => true, () => false));
+        await seen.c.close();
+
+        // three quick taps (one debounced save) land back on Later with the time
+        const before = (await mine()).updatedAt;
+        await tapDot(3);
+        st = await until((v) => v.updatedAt !== before);
+        r = await row();
+        check('three quick taps round the cycle (Later -> Working -> Skiing -> Later): still 10:30', st.status === 'later' && st.laterTime === '10:30' && solid(r, '10:30'), JSON.stringify([st, r]));
+
+        // remembered across a reload (it is on the device, not just in the page)
+        await tapDot();
+        await until((v) => v.status === 'working');
+        // The moved clock stays with the page through a reload, and the app corrects a wrong
+        // device clock with Firebase's offset (worked out on connecting). So: back to the real
+        // time for the reload, and move the clock again only once the page is live (a change
+        // that only live data brings).
+        await pg.clock.setFixedTime(new Date());
+        await pg.reload();
+        await pg.waitForSelector('#settings-btn', { state: 'visible' });
+        await pg.waitForSelector('#status-dot .status-indicator.working');
+        await ownerPut('statuses/seed6/note', 'live again');
+        await pg.waitForFunction(() => [...document.querySelectorAll('.column .user-note')].some((n) => n.textContent === 'live again'), null, { timeout: 10000 });
+        await ownerPut('statuses/seed6/note', null);
+        await setClock(pg, new Date(denverInstant(today, 10, 20).getTime() + 30000));
+        await tapDot(2);
+        st = await until((v) => v.status === 'later');
+        r = await row();
+        check('away from Later, app reloaded (still signed in), back to Later: 10:30 again', st.laterTime === '10:30' && solid(r, '10:30') && await pg.isVisible('#settings-btn'), JSON.stringify([st, r]));
+        check('backcountry and the note are untouched by all of this (off, none)', st.backcountry === false && st.note === undefined);
+
+        // a time changed on another device while Later is what comes back
+        await ownerPut(`statuses/${uid}`, { ...st, laterTime: '11:15', updatedAt: Date.now() });
+        await pg.waitForFunction(() => document.getElementById('time-inline').dataset.value === '11:15', null, { timeout: 5000 }).catch(() => {});
+        await tapDot(3);
+        st = await until((v) => v.status === 'later' && typeof v.updatedAt === 'number' && v.laterTime === '11:15');
+        r = await row();
+        check('the time was changed to 11:15 from another device: leaving Later and coming back gives 11:15, not the older 10:30', st.laterTime === '11:15' && solid(r, '11:15'), JSON.stringify([st, r]));
+
+        // A stored time the wheels cannot show (older builds allowed any minute of the day)
+        const stored = async (time) => { await ownerPut(`statuses/${uid}`, { name: 'Tapper', status: 'later', laterTime: time, backcountry: false, date: today, updatedAt: Date.now() });
+            await pg.waitForFunction((t) => JSON.parse(localStorage.getItem('skistatus.laterTime') || '{}').time === t, time, { timeout: 5000 }).catch(() => {}); await pg.waitForTimeout(700); return row(); };
+        const onBoard = async () => { const v = await newPage(PHONE2X); await v.pg.waitForSelector('.column .user-card'); await v.pg.waitForTimeout(600);
+            const label = await v.pg.evaluate(() => { const card = [...document.querySelectorAll('.column .user-card')].find((x) => x.querySelector('.user-name').textContent === 'Tapper'); return card && card.querySelector('.flap') ? card.querySelector('.flap').getAttribute('aria-label') : null; });
+            await v.c.close(); return label; };
+        r = await stored('10:20');
+        check('a stored 10:20: your wheels sit on the nearest time they can show (10:15), solid; the record still says 10:20', solid(r, '10:15') && (await mine()).laterTime === '10:20' && typeof (await mine()).updatedAt === 'number', JSON.stringify([r, await mine()]));
+        check('...and the board shows it to everyone as it is: LATER 10:20', (await onBoard()) === 'LATER 10:20');
+        await pg.click('#wheel-hour .selected');
+        await pg.click('#wheel-minute .selected');
+        await pg.waitForTimeout(900);
+        check('tapping the digits without moving them writes nothing: still 10:20', (await mine()).laterTime === '10:20' && solid(await row(), '10:15'), JSON.stringify(await mine()));
+        await pg.click('#bc-toggle');
+        st = await until((v) => v.backcountry === true);
+        check('the BC toggle keeps the stored 10:20', st.backcountry === true && st.laterTime === '10:20', JSON.stringify(st));
+        await pg.click('#bc-toggle');
+        await until((v) => v.backcountry === false);
+        await tapDot(3);
+        st = await until((v) => v.status === 'later' && v.backcountry === false && v.laterTime === '10:20');
+        check('round the cycle and back: the remembered time is the stored 10:20, not the snapped 10:15', st.status === 'later' && st.laterTime === '10:20' && solid(await row(), '10:15'), JSON.stringify(st));
+        await pg.focus('#wheel-minute');
+        await pg.keyboard.press('ArrowDown');
+        st = await until((v) => v.laterTime === '10:30');
+        r = await row();
+        check('moving the digits (minutes 15 -> 30) is what writes: saved as 10:30', st.laterTime === '10:30' && solid(r, '10:30'), JSON.stringify([st, r]));
+        if (SHOTS) { await pg.waitForTimeout(400); await pg.screenshot({ path: path.join(SHOTS, '46_wheel_15min.png') }); }
+        r = await stored('07:00');
+        check('a stored 07:00 (before the first hour): wheels on 09:00, record and board still 07:00', solid(r, '09:00') && (await mine()).laterTime === '07:00' && (await onBoard()) === 'LATER 07:00', JSON.stringify(r));
+        r = await stored('16:55');
+        check('a stored 16:55: wheels on 16:45 (never 17:00), record still 16:55', solid(r, '16:45') && (await mine()).laterTime === '16:55', JSON.stringify(r));
+        r = await stored('12:38');
+        check('a stored 12:38 rounds to the nearest quarter (12:45) on the wheels', solid(r, '12:45') && (await mine()).laterTime === '12:38', JSON.stringify(r));
+        r = await stored('11:15');
+
+        // the x: a time taken off on purpose never comes back
+        await pg.click('#time-clear');
+        st = await until((v) => !('laterTime' in v));
+        r = await row();
+        check('the x takes the time off and forgets it on the device too', st.status === 'later' && !('laterTime' in st) && faded(r) && r.kept === null, JSON.stringify([st, r]));
+        await tapDot(3);
+        await pg.waitForTimeout(600);
+        st = await mine();
+        r = await row();
+        check('after the x, going round the cycle back to Later shows NO time: only the faded suggestion, nothing saved', st.status === 'later' && !('laterTime' in st) && faded(r) && r.value === '10:30' && r.kept === null, JSON.stringify([st, r]));
+        await tapDot();
+        await tapDot(2);
+        r = await row();
+        check('...and it stays gone one step at a time as well', faded(r) && !('laterTime' in (await mine())), JSON.stringify(r));
+
+        // a time taken off on another device while Later is forgotten here too
+        await pg.click('#wheel-hour');
+        st = await until((v) => v.laterTime === '10:30');
+        await ownerPut(`statuses/${uid}`, { name: st.name, status: 'later', backcountry: false, date: today, updatedAt: Date.now() });
+        await pg.waitForFunction(() => document.getElementById('time-inline').classList.contains('ghost'), null, { timeout: 5000 }).catch(() => {});
+        await tapDot(3);
+        await pg.waitForTimeout(600);
+        r = await row();
+        check('the time was taken off from another device: it does not come back here either', faded(r) && r.kept === null && !('laterTime' in (await mine())), JSON.stringify(r));
+
+        // stale or foreign memory is ignored
+        await tapDot(2);                        // -> working -> skiing
+        await until((v) => v.status === 'skiing');
+        await pg.evaluate((kept) => localStorage.setItem('skistatus.laterTime', JSON.stringify(kept)), { uid, date: yesterday, time: '09:45' });
+        await tapDot();
+        await pg.waitForTimeout(600);
+        r = await row();
+        check('a time remembered YESTERDAY does not appear today: Later with no time', faded(r) && r.value === '10:30' && !('laterTime' in (await mine())), JSON.stringify(r));
+        await tapDot(2);
+        await pg.evaluate((kept) => localStorage.setItem('skistatus.laterTime', JSON.stringify(kept)), { uid: 'someone-else', date: today, time: '09:45' });
+        await tapDot();
+        await pg.waitForTimeout(600);
+        r = await row();
+        check('a time remembered for a different person on this device does not appear', faded(r) && !('laterTime' in (await mine())), JSON.stringify(r));
+        await tapDot(2);
+        await pg.evaluate((kept) => localStorage.setItem('skistatus.laterTime', JSON.stringify(kept)), { uid, date: today, time: '<b>9' });
+        await tapDot();
+        await pg.waitForTimeout(600);
+        r = await row();
+        check('a remembered value that is not a time is ignored', faded(r) && !('laterTime' in (await mine())), JSON.stringify(r));
+
+        // next day: nothing carried over
+        await pg.click('#wheel-hour');
+        await until((v) => v.laterTime === '10:30');
+        await tapDot();
+        await until((v) => v.status === 'working');
+        check('setup for the next day: 10:30 remembered, status Working', (await row()).kept.time === '10:30' && (await mine()).status === 'working');
+        await pg.waitForFunction(() => localStorage.getItem('skistatus.board') !== null);
+        await setClock(pg, denverInstant(tomorrow, 10, 20));
+        await pg.waitForSelector('#status-dot .status-indicator.none', { timeout: 10000 }).catch(() => {});
+        await tapDot(2);
+        st = await until((v) => v.date === tomorrow && v.status === 'later');
+        r = await row();
+        check('next morning: Later starts with no set time (yesterday\'s 10:30 is not brought back)', st.date === tomorrow && st.status === 'later' && !('laterTime' in st) && faded(r), JSON.stringify([st, r]));
+        check('remembered time: no console errors, nothing kept on the device but the one entry', errs.length === 0 && await pg.evaluate(() => Object.keys(localStorage).filter((k) => /later/i.test(k)).join() === '' || Object.keys(localStorage).filter((k) => /later/i.test(k)).join() === 'skistatus.laterTime'), errs.join(' | '));
+        await c.close();
+        await ownerPut(`statuses/${uid}`, null);
     }
 
     const ctxAnd = await browser.newContext(PHONE);

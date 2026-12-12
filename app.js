@@ -34,18 +34,19 @@ const EMULATOR_PROJECT = 'demo-skistatus';
 
 const BOARD_TZ = 'America/Denver';          // "today" is Jackson's date, not the viewer's
 const STATUSES = ['skiing', 'working', 'later'];
-const HOUR_MIN = 0, HOUR_MAX = 23;          // Later time range (24h): any minute of the day
-const MINUTE_STEP = 1;
-const SUGGEST_STEP = 15;                    // the faded suggestion is the next quarter hour
+const HOUR_MIN = 9, HOUR_MAX = 16;          // Later times that can be picked (24h): 09:00 to 16:45...
+const MINUTE_STEP = 15;                     // ...on the quarter hour
+const SUGGEST_STEP = 15;                    // the faded suggestion is the next quarter hour (keep a multiple of MINUTE_STEP)
 // Shown in the settings sheet so it is easy to tell which version a phone is running.
 // Bump it (date + a letter) whenever the app's files change; qc/2_ui_test.js checks it
 // is not older than the last commit.
-const BUILD = '2026-12-11b';
+const BUILD = '2026-12-11c';
 // Words of letters / digits / . ' - separated by single spaces (same pattern as the rules).
 const NAME_RE = /^[A-Za-z0-9.'-]+( [A-Za-z0-9.'-]+)*$/;
 const BOARD_KEY = 'skistatus.board';           // last-seen board, painted first on the next launch
 const PROFILE_KEY = 'skistatus.profile';       // own board name, so the row shows before the network answers
 const DEMO_KEY = 'skistatus.demoDay';          // Jackson date the "your dot changes" demo last played
+const LATER_KEY = 'skistatus.laterTime';       // today's Skiing Later time, kept on this device so a stray tap on the dot does not lose it
 const WORD_MS = 1200;                          // how long the status word shows after a tap
 // The one-line note under a name ("tram laps"). NOTE_MAX is what fits on one line of your
 // own row on the narrowest phone supported (375px wide) in the note's font; the database
@@ -225,8 +226,15 @@ function defaultLaterTime(date) {
     const p = denverParts(date);
     let total = Number(p.hour) * 60 + Number(p.minute);
     total = (Math.floor(total / SUGGEST_STEP) + 1) * SUGGEST_STEP;
-    total = Math.min(total, 24 * 60 - SUGGEST_STEP);          // after 23:45 it stays 23:45
-    return { hour: Math.floor(total / 60), minute: total % 60 };
+    return toPickable(total);            // early morning suggests 09:00; from 16:30 on it stays 16:45
+}
+
+// The nearest time the wheels can show to `total` minutes past midnight: on the grid,
+// inside HOUR_MIN:00 .. HOUR_MAX:(last step).
+function toPickable(total) {
+    const last = HOUR_MAX * 60 + 60 - MINUTE_STEP;
+    const snapped = Math.min(Math.max(Math.round(total / MINUTE_STEP) * MINUTE_STEP, HOUR_MIN * 60), last);
+    return { hour: Math.floor(snapped / 60), minute: snapped % 60 };
 }
 
 function formatAgo(timestamp) {
@@ -294,7 +302,8 @@ function indicator(entry) {
     return dot;
 }
 
-const signatureOf = (entry) => `${entry.status}|${entry.laterTime || ''}|${entry.backcountry ? 1 : 0}`;
+// A time only counts (and only ever shows) while the status is Later.
+const signatureOf = (entry) => `${entry.status}|${entry.status === 'later' ? entry.laterTime || '' : ''}|${entry.backcountry ? 1 : 0}`;
 
 // The right-hand side of a row: "LATER 13:30" in flaps; nothing for Skiing Later with no
 // time; otherwise how long ago it was set.
@@ -805,6 +814,27 @@ let placing = false;            // true while the code (not a finger) is positio
 let timeWriteTimer = null;
 let ghostWasShowing = false;    // was the faded suggestion on screen at the last render?
 
+// Today's Skiing Later time is remembered on this device, so tapping the dot away from
+// Later (easy to do by accident) and back again brings the time back. It is kept here and
+// not on the shared record because the database rules refuse a laterTime on any status
+// other than Later. One entry: { uid, date, time }; it only counts for the same person on
+// the same Jackson date, so it resets with the day like the status does.
+function rememberedLaterTime() {
+    const kept = readStored(LATER_KEY);
+    return user && kept && kept.uid === user.uid && kept.date === denverToday() && /^([01]\d|2[0-3]):[0-5]\d$/.test(kept.time || '') ? kept.time : null;
+}
+// `time` null forgets it (the x was tapped: a time taken off on purpose must not come back).
+function rememberLaterTime(time) {
+    if (user) writeStored(LATER_KEY, time ? { uid: user.uid, date: denverToday(), time } : null);
+}
+// While your status IS Later, the record is the truth about the time, whichever device
+// set or removed it; what is remembered here follows it.
+function followLaterTime(mine) {
+    if (!mine || mine.status !== 'later') return;
+    const time = /^\d\d:\d\d$/.test(mine.laterTime || '') ? mine.laterTime : null;
+    if (time !== rememberedLaterTime()) rememberLaterTime(time);
+}
+
 // Change your own status. The row and board show it at once. The save to Firebase
 // follows after `delay` ms, so tapping the dot through several statuses saves only the
 // one you stop on.
@@ -818,6 +848,8 @@ function setMine(status, laterTime = null, backcountry = false, delay = 0, note)
     if (!pendingEntry) pendingRevert = statuses[uid];
     pendingEntry = { name: profile.name, status, backcountry, date: denverToday() };
     if (status === 'later' && laterTime) pendingEntry.laterTime = laterTime;
+    // Every Later save is the latest word on the time: a time is remembered, no time forgets it.
+    if (status === 'later') rememberLaterTime(laterTime || null);
     if (keptNote) pendingEntry.note = keptNote;
     statuses = { ...statuses, [uid]: { ...pendingEntry, updatedAt: serverNow() } };
     clearTimeout(writeTimer);
@@ -847,7 +879,8 @@ function flushWrite() {
 document.addEventListener('visibilitychange', () => { if (document.hidden) flushWrite(); });
 window.addEventListener('pagehide', flushWrite);
 
-// Each tap on the dot moves to the next status. Backcountry and the time start clean.
+// Each tap on the dot moves to the next status. Backcountry stays as it is, and coming
+// back to Later brings back the time set earlier today (if it was not taken off with the x).
 const NEXT_STATUS = { skiing: 'later', later: 'working', working: 'skiing' };
 function cycleStatus() {
     if (!authReady) { pendingTaps += 1; return; }       // held until sign-in state has loaded
@@ -865,7 +898,8 @@ function cycleStatus() {
     clearTimeout(timeWriteTimer);
     // Backcountry stays as it is for the rest of the day; a new day's first status starts
     // with it off (`mine` is null then, because yesterday's status does not count).
-    setMine(next, null, Boolean(mine && mine.backcountry), SAVE_DELAY_MS);
+    followLaterTime(mine);      // leaving Later: what it says now (a time, or none) is what comes back
+    setMine(next, next === 'later' ? rememberedLaterTime() : null, Boolean(mine && mine.backcountry), SAVE_DELAY_MS);
 }
 // The dot changes the status. The name area (the whole name cell, blank stretch included,
 // and the note line under it) opens the note field once there is a status to hang a note
@@ -1051,7 +1085,10 @@ function writeTime() {
     const mine = myStatusToday();
     if (!mine || mine.status !== 'later') return;
     const want = timeIsSet ? `${pad2(tpHour)}:${pad2(tpMinute)}` : null;
-    if ((mine.laterTime || null) !== want) setMine('later', want, Boolean(mine.backcountry), 0);
+    // The wheels resting where they were put for a saved time they cannot show is not a change.
+    const resting = /^\d\d:\d\d$/.test(mine.laterTime || '') ? toPickable(Number(mine.laterTime.slice(0, 2)) * 60 + Number(mine.laterTime.slice(3))) : null;
+    const untouched = want && resting && want === `${pad2(resting.hour)}:${pad2(resting.minute)}`;
+    if ((mine.laterTime || null) !== want && !untouched) setMine('later', want, Boolean(mine.backcountry), 0);
     else render();
 }
 
@@ -1066,8 +1103,10 @@ function updateTimeInline(mine) {
         timeIsSet = Boolean(saved);
         let hour, minute;
         if (saved) {
-            hour = clamp(Number(saved.slice(0, 2)), HOUR_MIN, HOUR_MAX);
-            minute = Math.floor(Number(saved.slice(3)) / MINUTE_STEP) * MINUTE_STEP;
+            // A saved time the wheels cannot show (07:00 or 10:20 from an older build): the
+            // wheels sit on the nearest one they can. The saved time itself is left alone
+            // until the person moves the digits (see writeTime).
+            ({ hour, minute } = toPickable(Number(saved.slice(0, 2)) * 60 + Number(saved.slice(3))));
         } else {
             ({ hour, minute } = defaultLaterTime());     // the suggestion: next quarter hour in Jackson
         }
@@ -1167,6 +1206,7 @@ listen('statuses', (value) => {
     statusesLoaded = true;
     // A change of your own that is still waiting to be saved stays on screen.
     if (pendingEntry && user) statuses = { ...statuses, [user.uid]: { ...pendingEntry, updatedAt: serverNow() } };
+    followLaterTime(myStatusToday());
 });
 listen('names', (value) => { names = value; namesLoaded = true; });
 

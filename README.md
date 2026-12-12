@@ -37,13 +37,18 @@ is heading up later (and when).
     saved; any touch stops it; skipped under reduced motion. This replaced the old
     pulsing ring.
   - *Later* saves with no time, and a faded `@ 13:30` (the next quarter hour in
-    Jackson, never past 23:45) rolls in on your row like a slot machine, every time it
+    Jackson, kept inside 09:00-16:45) rolls in on your row like a slot machine, every time it
     appears, to show that it can be swiped. The roll is only an animation: nothing is
     accepted or saved, and a touch stops it. The hour and minute digits are scrollable
-    (swipe, mouse wheel, arrow keys; any time 00:00-23:59 in single minutes) and the
+    (swipe, mouse wheel, arrow keys; hours 09 to 16, minutes 00 / 15 / 30 / 45; the
+    wheels stop at each end, they do not wrap round) and the
     values either side peek in faintly above and below. Tapping or scrolling the faded
     time accepts it; it saves when the digits settle. A small `x` removes the time
     again. Ignored, nothing beyond "Later" is saved.
+  - *The time survives a stray tap.* Tapping the dot away from Later and back again the
+    same day brings the time back, solid, on your row and on the board. Taking the
+    time off with the `x` forgets it: it does not come back. A new day starts with no
+    set time. See assumption 20 for where it is kept.
   - On a phone your own row shows `@ 13:30` without the word LATER so it stays on one
     line (the yellow dot already says it); wider screens show `LATER @ 13:30`. A long
     name pushes the time to a second line.
@@ -236,7 +241,7 @@ Both scripts run only against the emulators and reset the emulator data when the
 
 ```bash
 node qc/1_rules_test.mjs                 # 98 rules checks, no dependencies
-node qc/2_ui_test.js [screenshot-dir]    # 416 browser checks, needs the playwright package
+node qc/2_ui_test.js [screenshot-dir]    # 453 browser checks, needs the playwright package
                                          # and its full Chromium (npx playwright install chromium)
 ```
 
@@ -259,7 +264,9 @@ What they cover:
   pressed feedback); the once-a-day dot demo (saves nothing, stops on touch); the backcountry toggle (kept through status
   changes that day, off on a new day); the faded suggested time (own row only, saved only when tapped or
   scrolled, removed with the x) and its roll-in (value unchanged, stops on touch, off
-  under reduced motion); the inline scrollable digits (full 00-23 / 00-59 ranges,
+  under reduced motion); the inline scrollable digits (hours 09-16, minutes 00/15/30/45, no wrap; a stored
+  time off that grid shown as it is on the board, snapped on the wheels, not rewritten
+  until the digits move;
   peeking neighbours, mouse wheel, touch drag, keyboard, no page scroll while
   dragging); real touchstart/touchmove/touchend drags on the faded digits with a
   Pixel 7 profile; the build string in settings; the INVITE corner (share sheet, cancel,
@@ -268,7 +275,11 @@ What they cover:
   a second device; board painted from the kept copy with the database unreachable and
   with no connection at all; a kept copy from yesterday not shown; a new service
   worker waiting, then taking over in the background with no reload; blank right side
-  for untimed Later; statuses dated yesterday
+  for untimed Later; today's Later time coming back after tapping the dot round the
+  cycle (step by step, three quick taps, after a reload), not coming back after the
+  `x`, after a change or removal from another device, from yesterday, for another
+  person, or on the next day; no time shown on someone else's Skiing or Working row
+  that carries a stored `laterTime` (board and WHY preview); statuses dated yesterday
   hidden; a row that does not hold its name hidden; date rollover at midnight in
   Jackson; a viewer in Tokyo, and a phone whose clock is two days fast, still get
   Jackson's real "today"; unreadable profile keeps the known name and retries quietly; the guided
@@ -319,8 +330,15 @@ See SETUP.md for the manual check after cutover.
     saved copy of the SDK for opening with no connection until the next visit online.
 11. **On a weak signal the app opens from its saved copy after 3 seconds**
     (`NETWORK_WAIT_MS` in `sw.js`) rather than waiting for the network.
-12. **Any minute of the day can be picked** (00:00-23:59), because the database rule
-    already allowed it; only the faded suggestion is rounded to a quarter hour.
+12. **Only 09:00 to 16:45 on the quarter hour can be picked** (`HOUR_MIN`, `HOUR_MAX`,
+    `MINUTE_STEP`). The database rule still accepts any `HH:MM`, and it was left that
+    way. The suggestion is the next quarter hour, held inside the same range: 09:00
+    early in the morning, 16:45 from 16:30 on. A time already stored off that grid
+    (07:00 or 10:20 from an older build) shows unchanged on the board. On your own row
+    the wheels sit on the nearest time they can show (10:20 as 10:15, 07:00 as 09:00,
+    16:55 as 16:45), so your row and the board differ until you move the digits; only
+    moving them writes a new time. The wheels did not wrap before (23 did not go on to
+    00) and still do not (16 does not go on to 09).
 13. **The build string is typed by hand** (`BUILD` in `app.js`, shown at the bottom of
     the "..." sheet). A static site has no build step to stamp it, so bump it whenever
     the app files change; a test fails if it is older than the last commit's date.
@@ -367,6 +385,19 @@ See SETUP.md for the manual check after cutover.
     the row (the "5m ago" text) was left stepping the status as it did before. Your
     own row is one line taller than other people's whenever you have a status, since
     the note line is always there (note or hint).
+20. **Today's Later time is remembered on the device, not on the shared record.** The
+    database rules refuse a `laterTime` on any status other than `later`, and changing
+    the rules means publishing them by hand, so the time is not left on the record
+    while you are Skiing or Working. It is kept in `localStorage`
+    (`skistatus.laterTime`: your uid, the Jackson date, the time) and only counts for
+    the same person on the same Jackson date. While your status is Later the record is
+    the truth: a time set or taken off on another device replaces what this device
+    remembers. What this does not cover: leaving Later on one device and coming back to
+    it on another gives no time there, and a time taken off on another device that this
+    device never saw (it was closed, or you had already moved on to Working there) can
+    still come back here. Covering those needs the time on the record, which needs the
+    rule `laterTime only with status later` relaxed. Nothing else about a status is
+    kept on the device.
 
 ## Customising
 
