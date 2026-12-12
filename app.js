@@ -41,7 +41,7 @@ const SUGGEST_STEP = 15;                    // the faded suggestion is the next 
 // Shown in the settings sheet so it is easy to tell which version a phone is running.
 // Bump it (date + a letter) whenever the app's files change; qc/2_ui_test.js checks it
 // is not older than the last commit.
-const BUILD = '2026-12-11d';
+const BUILD = '2026-12-12a';
 // Words of letters / digits / . ' - separated by single spaces (same pattern as the rules).
 const NAME_RE = /^[A-Za-z0-9.'-]+( [A-Za-z0-9.'-]+)*$/;
 const BOARD_KEY = 'skistatus.board';           // last-seen board, painted first on the next launch
@@ -825,36 +825,43 @@ let ghostWasShowing = false;    // was the faded suggestion on screen at the las
 // The day's Skiing Later time lasts the day, like the note: it stays on the shared record
 // when the status moves off Later (it is only ever SHOWN while the status is Later), so
 // tapping the dot away from Later and back - on this device or any other - brings the time
-// back. It is also remembered on this device, as a fallback for a record that lost it (an
-// older build strips it when leaving Later). One entry per account, { date, time }, under
-// LATER_KEY.<uid>: it only counts on the same board day, so it resets with the status.
+// back. The record is the only truth about it: whenever your own record for the board day
+// is seen, what this device remembers is made to match (a time, or none).
+// The copy remembered on this device, { date, time } under LATER_KEY.<uid>, is only a
+// stand-in for the one case where the record could not take the time: the database rules
+// from before build 2026-12-11d refused it off Later, and the status was saved without it
+// (see flushWrite). Such an entry is marked `local: true` and survives a record that
+// carries no time; any other entry does not. It only counts on the same board day.
 const LATER_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const laterKey = () => `${LATER_KEY}.${user.uid}`;
-// Builds before 2026-12-11d kept one entry for the whole device, { uid, date, time }.
+// Builds before 2026-12-11d kept one entry for the whole device, { uid, date, time }, and
+// never left the time on the record: carried over as a `local` entry.
 {
     const old = readStored(LATER_KEY);
-    if (old && typeof old.uid === 'string' && /^[\w-]+$/.test(old.uid)) writeStored(`${LATER_KEY}.${old.uid}`, { date: old.date, time: old.time });
+    if (old && typeof old.uid === 'string' && /^[\w-]+$/.test(old.uid)) writeStored(`${LATER_KEY}.${old.uid}`, { date: old.date, time: old.time, local: true });
     writeStored(LATER_KEY, null);
 }
-function rememberedLaterTime() {
+function keptLater() {
     const kept = user && readStored(laterKey());
-    return kept && kept.date === boardDay() && LATER_RE.test(kept.time || '') ? kept.time : null;
+    return kept && kept.date === boardDay() && LATER_RE.test(kept.time || '') ? kept : null;
 }
+const rememberedLaterTime = () => (keptLater() || {}).time || null;
 // `time` null forgets it (the x was tapped: a time taken off on purpose must not come back).
-function rememberLaterTime(time) {
-    if (user) writeStored(laterKey(), time ? { date: boardDay(), time } : null);
+// `local`: the record could not take the time, so this entry is all there is (see above).
+function rememberLaterTime(time, local = false) {
+    if (user) writeStored(laterKey(), time ? { date: boardDay(), time, ...(local ? { local: true } : {}) } : null);
 }
 // The time on today's record, whatever the status is (null if there is none).
 const recordLaterTime = (mine) => (mine && LATER_RE.test(mine.laterTime || '') ? mine.laterTime : null);
-// The record is the truth about the time, whichever device set or removed it; what is
-// remembered here follows it. While the status is Later that includes "no time" (the x).
-// On another status a record without a time says nothing (an older build wrote it), so
-// what is remembered here is kept.
+// Make what is remembered here match your record for the board day, whichever device
+// wrote it: its time, or none (taken off with the x somewhere, then perhaps moved on to
+// Skiing or Working). The one exception is a `local` entry while the status is not Later.
 function followLaterTime(mine) {
     if (!mine) return;
     const time = recordLaterTime(mine);
-    if (!time && mine.status !== 'later') return;
-    if (time !== rememberedLaterTime()) rememberLaterTime(time);
+    const kept = keptLater();
+    if (!time && mine.status !== 'later' && kept && kept.local) return;
+    if (time !== (kept ? kept.time : null) || (kept && kept.local)) rememberLaterTime(time);
 }
 
 // Change your own status. The row and board show it at once. The save to Firebase
@@ -894,6 +901,8 @@ function flushWrite() {
         // device still remembers it), so nobody sees a failed save over it.
         if (entry.laterTime && entry.status !== 'later' && err && (err.code === 'PERMISSION_DENIED' || /permission/i.test(err.message || ''))) {
             const { laterTime, ...plain } = entry;
+            // The record will not carry it, so this device's copy has to (unless a newer change says otherwise).
+            if (!pendingEntry || pendingEntry.laterTime === laterTime) rememberLaterTime(laterTime, true);
             return set(ref(db, `statuses/${uid}`), plain);
         }
         throw err;

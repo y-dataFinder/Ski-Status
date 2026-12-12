@@ -254,7 +254,7 @@ Both scripts run only against the emulators and reset the emulator data when the
 
 ```bash
 node qc/1_rules_test.mjs                 # 108 rules checks, no dependencies
-node qc/2_ui_test.js [screenshot-dir]    # 507 browser checks, needs the playwright package
+node qc/2_ui_test.js [screenshot-dir]    # 509 browser checks, needs the playwright package
                                          # and its full Chromium (npx playwright install chromium)
 ```
 
@@ -417,13 +417,18 @@ See SETUP.md for the manual check after cutover.
     back; the `x` takes it off the record, so it is gone everywhere. This needed one
     rule relaxed (`laterTime` only with status `later` was removed; the format check
     stays). Writes from builds 11b/11c, which never send a time off Later, are still
-    accepted. It is also still remembered in `localStorage`, now per account
-    (`skistatus.laterTime.<uid>`: the board day and the time), as a fallback for a
-    record that has lost it: an older build on another phone strips it when leaving
-    Later, and if the relaxed rules are not published yet the app saves the status
-    again without the time rather than show a failed save. What this still does not
-    cover: a time taken off with the `x` on one device while another device was closed
-    and the record was then rewritten by an older build can come back on that device.
+    accepted. The record is the only truth about the time: whenever a device sees your
+    record for the board day, what it remembers in `localStorage`
+    (`skistatus.laterTime.<uid>`: the board day and the time) is made to match, a time
+    or none, so a time taken off with the `x` anywhere never comes back, even on a
+    device that was closed at the time. The device copy only stands in when the record
+    could not take the time: if the relaxed rules are not published yet, the app saves
+    the status again without the time rather than show a failed save, and marks its own
+    copy `local`; only a `local` copy survives a record with no time (a copy carried
+    over from build 11c counts as one). Consequences accepted: with the new rules live,
+    an 11c phone on the same account that moves the status drops the time for the day;
+    and while the old rules are still live, the `x` on another device does not reach a
+    device that was closed.
 21. **The board day ends at 17:00 Jackson time (owner decision, build 2026-12-11d).**
     Assumed consequences: a status set at 16:50 disappears ten minutes later; "today"
     in the wording ("No one has posted today.", "N on the hill today") was left as it

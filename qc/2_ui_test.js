@@ -2282,6 +2282,33 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         check('device B: no console errors', errsB.length === 0, errsB.join(' | '));
         await cB.close();
 
+        // ---- device A closed while the time is taken off elsewhere and the status moved on: it must not come back
+        await pg.click('#wheel-hour');          // A: Later 10:30 again
+        await until((v) => v.laterTime === '10:30');
+        await tapDot();                         // A: -> Working, 10:30 riding along on the record and remembered here
+        st = await until((v) => v.status === 'working');
+        const keptBefore = (await row()).kept;
+        await pg.clock.setFixedTime(new Date());
+        await pg.goto('about:blank');           // A is closed
+        // device B (as its writes land in the database): back to Later, the x, then on to Skiing
+        await ownerPut(`statuses/${uid}`, { name: 'Tapper', status: 'later', laterTime: '10:30', backcountry: false, date: today, updatedAt: Date.now() });
+        await ownerPut(`statuses/${uid}`, { name: 'Tapper', status: 'later', backcountry: false, date: today, updatedAt: Date.now() });
+        await ownerPut(`statuses/${uid}`, { name: 'Tapper', status: 'skiing', backcountry: false, date: today, updatedAt: Date.now() });
+        await pg.goto(APP);                     // A reopens
+        await pg.waitForSelector('#settings-btn', { state: 'visible' });
+        await pg.waitForSelector('#status-dot .status-indicator.skiing');
+        await pg.waitForSelector('#me-card:not(.demo)');
+        await ownerPut('statuses/seed6/note', 'live for A');
+        await pg.waitForFunction(() => [...document.querySelectorAll('.column .user-note')].some((n) => n.textContent === 'live for A'), null, { timeout: 10000 });
+        await ownerPut('statuses/seed6/note', null);
+        check('A was closed while B took the time off (x) and moved to Skiing: on reopening, A\'s remembered 10:30 is dropped as soon as it sees the record', st.laterTime === '10:30' && keptBefore && keptBefore.time === '10:30' && (await row()).kept === null, JSON.stringify([keptBefore, (await row()).kept]));
+        await setClock(pg, new Date(denverInstant(today, 10, 20).getTime() + 30000));
+        await tapDot();                         // A: Skiing -> Later
+        await pg.waitForTimeout(600);
+        st = await until((v) => v.status === 'later');
+        r = await row();
+        check('...and A tapping to Later shows NO time (only the faded suggestion) and writes none: the x holds across devices', st.status === 'later' && !('laterTime' in st) && typeof st.updatedAt === 'number' && faded(r) && r.value === '10:30' && r.kept === null, JSON.stringify([st, r]));
+
         // ---- the same phone, another account: each person's remembered time is their own
         await pg.evaluate((d) => localStorage.setItem('skistatus.laterTime.other-uid', JSON.stringify({ date: d, time: '15:00' })), today);
         await pg.click('#wheel-hour');          // back to Later 10:30, as the checks below expect
@@ -2296,10 +2323,11 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         st = await until((v) => v.status === 'working');
         r = await row();
         check('with the OLD rules still live, leaving Later saves the status without the time: no error banner, the row is Working', st.status === 'working' && !('laterTime' in st) && typeof st.updatedAt === 'number' && r.dot === 'working' && !r.shown
-            && !(await pg.isVisible('#connection-status')), JSON.stringify([st, r, await pg.textContent('#connection-status')]));
+            && !(await pg.isVisible('#connection-status')) && r.kept && r.kept.time === '10:30' && r.kept.local === true, JSON.stringify([st, r, await pg.textContent('#connection-status')]));
         await tapDot(2);
         st = await until((v) => v.status === 'later' && v.laterTime === '10:30');
-        check('...and back on Later the time returns from this device\'s memory (10:30), as in build 11c', st.status === 'later' && st.laterTime === '10:30' && solid(await row(), '10:30'), JSON.stringify(st));
+        check('...and back on Later the time returns from this device\'s memory (10:30), as in build 11c; once the record carries it the device copy is an ordinary one again', st.status === 'later' && st.laterTime === '10:30' && solid(await row(), '10:30')
+            && (await row()).kept.local === undefined, JSON.stringify([st, (await row()).kept]));
         await setRules(RULES);
 
         // three quick taps (one debounced save) land back on Later with the time
