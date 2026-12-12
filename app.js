@@ -853,6 +853,19 @@ function rememberLaterTime(time, local = false) {
 }
 // The time on today's record, whatever the status is (null if there is none).
 const recordLaterTime = (mine) => (mine && LATER_RE.test(mine.laterTime || '') ? mine.laterTime : null);
+// Has the database answered in this session (the live board, or the early public read)?
+// Until it has, your record as this device knows it is only the copy kept from last time,
+// and the time may have been taken off on another device since. Taps never wait for the
+// answer; they just do not carry a time from that copy (or from what is remembered here,
+// unless it is a `local` entry, which is this device's own truth).
+let recordSeen = false;
+// The time that goes with the next change of status: what comes back on Later, and what
+// rides along on Skiing / Working.
+function carriedLaterTime(mine) {
+    if (recordSeen) return recordLaterTime(mine) || rememberedLaterTime();
+    const kept = keptLater();
+    return kept && kept.local ? kept.time : null;
+}
 // Make what is remembered here match your record for the board day, whichever device
 // wrote it: its time, or none (taken off with the x somewhere, then perhaps moved on to
 // Skiing or Working). The one exception is a `local` entry while the status is not Later.
@@ -874,6 +887,8 @@ function setMine(status, laterTime = null, backcountry = false, delay = 0, note)
     // The note lasts the day, like backcountry: it rides along with every status change.
     // A new day's first status starts without one (yesterday's status does not count).
     const keptNote = note === undefined ? noteOf(myStatusToday()) : cleanNote(note);
+    // Off Later the time is only a passenger: one from the kept copy of the board is not passed on (see recordSeen).
+    if (!recordSeen && status !== 'later') laterTime = carriedLaterTime(null);
     if (!pendingEntry) pendingRevert = statuses[uid];
     pendingEntry = { name: profile.name, status, backcountry, date: boardDay() };
     // The time rides along on every status (see rememberedLaterTime); only Later shows it.
@@ -939,8 +954,8 @@ function cycleStatus() {
     clearTimeout(timeWriteTimer);
     // Backcountry stays as it is for the rest of the day; a new day's first status starts
     // with it off (`mine` is null then, because yesterday's status does not count).
-    followLaterTime(mine);      // what the record says now (a time, or on Later none) is what comes back
-    setMine(next, recordLaterTime(mine) || rememberedLaterTime(), Boolean(mine && mine.backcountry), SAVE_DELAY_MS);
+    if (recordSeen) followLaterTime(mine);      // what the record says now (a time, or on Later none) is what comes back
+    setMine(next, carriedLaterTime(mine), Boolean(mine && mine.backcountry), SAVE_DELAY_MS);
 }
 // The dot changes the status. The name area (the whole name cell, blank stretch included,
 // and the note line under it) opens the note field once there is a status to hang a note
@@ -1245,6 +1260,7 @@ function listen(path, onData) {
 listen('statuses', (value) => {
     statuses = value;
     statusesLoaded = true;
+    recordSeen = true;
     // A change of your own that is still waiting to be saved stays on screen.
     if (pendingEntry && user) statuses = { ...statuses, [user.uid]: { ...pendingEntry, updatedAt: serverNow() } };
     followLaterTime(myStatusToday());
@@ -1279,6 +1295,7 @@ if (SITUATION !== 'app') {
             if (pendingEntry && user) statuses = { ...statuses, [user.uid]: { ...pendingEntry, updatedAt: serverNow() } };
         }
         if (!namesLoaded) names = n && typeof n === 'object' ? n : {};
+        if (!statusesLoaded) { recordSeen = true; followLaterTime(myStatusToday()); }
         earlyLoaded = true;
         render();
     }).catch(() => { /* the live listeners, the stored copy or the example cover it */ });

@@ -254,7 +254,7 @@ Both scripts run only against the emulators and reset the emulator data when the
 
 ```bash
 node qc/1_rules_test.mjs                 # 108 rules checks, no dependencies
-node qc/2_ui_test.js [screenshot-dir]    # 509 browser checks, needs the playwright package
+node qc/2_ui_test.js [screenshot-dir]    # 511 browser checks, needs the playwright package
                                          # and its full Chromium (npx playwright install chromium)
 ```
 
@@ -425,7 +425,12 @@ See SETUP.md for the manual check after cutover.
     could not take the time: if the relaxed rules are not published yet, the app saves
     the status again without the time rather than show a failed save, and marks its own
     copy `local`; only a `local` copy survives a record with no time (a copy carried
-    over from build 11c counts as one). Consequences accepted: with the new rules live,
+    over from build 11c counts as one). Until the database has answered in a session
+    (slow network, app just opened from its kept copy of the board), a tap still takes
+    effect at once but carries no time from that copy or from an ordinary device copy:
+    Later comes up with no time, so a time taken off elsewhere cannot be written back.
+    The cost: on a slow open, tapping before the board has loaded drops a time that
+    was still good. Consequences accepted: with the new rules live,
     an 11c phone on the same account that moves the status drops the time for the day;
     and while the old rules are still live, the `x` on another device does not reach a
     device that was closed.

@@ -2309,6 +2309,42 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         r = await row();
         check('...and A tapping to Later shows NO time (only the faded suggestion) and writes none: the x holds across devices', st.status === 'later' && !('laterTime' in st) && typeof st.updatedAt === 'number' && faded(r) && r.value === '10:30' && r.kept === null, JSON.stringify([st, r]));
 
+        // ---- the same, on a slow network: A reopens from its kept copy of the board and taps before the database has answered
+        await pg.click('#wheel-hour');          // A: Later 10:30
+        await until((v) => v.laterTime === '10:30');
+        await tapDot(2);                        // A: -> Working -> Skiing, 10:30 riding along
+        st = await until((v) => v.status === 'skiing' && v.laterTime === '10:30');
+        await pg.waitForFunction((me) => { try { const mineKept = JSON.parse(localStorage.getItem('skistatus.board')).statuses[me]; return mineKept.status === 'skiing' && mineKept.laterTime === '10:30'; } catch (e) { return false; } }, uid, { timeout: 5000 }).catch(() => {});
+        await pg.clock.setFixedTime(new Date());
+        await pg.goto('about:blank');           // A is closed
+        await ownerPut(`statuses/${uid}`, { name: 'Tapper', status: 'later', backcountry: false, date: today, updatedAt: Date.now() });        // B: back to Later, the x...
+        await ownerPut(`statuses/${uid}`, { name: 'Tapper', status: 'skiing', backcountry: false, date: today, updatedAt: Date.now() });       // ...and on to Skiing
+        let dbHeld = true;                      // the database does not answer (neither the live connection nor the early public read)
+        await c.route(/127\.0\.0\.1:9000/, (route) => (dbHeld ? route.abort() : route.continue()));
+        await c.routeWebSocket(/127\.0\.0\.1:9000/, (ws) => { if (dbHeld) ws.close(); else ws.connectToServer(); });
+        await pg.goto(APP);                     // A reopens
+        await pg.waitForSelector('#settings-btn', { state: 'visible' });
+        await pg.waitForSelector('#status-dot .status-indicator.skiing');
+        await pg.waitForSelector('#me-card:not(.demo)');
+        await pg.waitForTimeout(400);
+        const stale = await pg.evaluate((me) => ({ board: JSON.parse(localStorage.getItem('skistatus.board')).statuses[me], kept: JSON.parse(localStorage.getItem(`skistatus.laterTime.${me}`)) }), uid);
+        const tapAt = Date.now();
+        await pg.click('#status-dot');          // -> Later, at once, with no answer from the database yet
+        await pg.waitForSelector('#status-dot .status-indicator.later', { timeout: 1000 }).catch(() => {});
+        const tapTook = Date.now() - tapAt;
+        await pg.waitForTimeout(SETTLE);
+        r = await row();
+        check('slow network: A reopens from its kept copy (Skiing with 10:30, 10:30 remembered), database silent; a tap to Later takes effect at once and shows NO time', stale.board.laterTime === '10:30' && stale.kept && stale.kept.time === '10:30' && !stale.kept.local
+            && tapTook < 1000 && faded(r) && r.kept === null && (await mine()).status === 'skiing', JSON.stringify([stale, tapTook, r]));
+        dbHeld = false;                         // the connection comes up
+        for (let i = 0; i < 300; i++) { st = await mine(); if (st.status === 'later') break; await pg.waitForTimeout(100); }
+        await pg.waitForTimeout(800);
+        st = await mine();
+        r = await row();
+        check('...and once the database answers, what was saved is Later with NO time: the time B took off is not brought back', st.status === 'later' && !('laterTime' in st) && typeof st.updatedAt === 'number' && faded(r) && r.kept === null, JSON.stringify([st, r]));
+        await setClock(pg, new Date(denverInstant(today, 10, 20).getTime() + 30000));
+        await pg.waitForTimeout(400);
+
         // ---- the same phone, another account: each person's remembered time is their own
         await pg.evaluate((d) => localStorage.setItem('skistatus.laterTime.other-uid', JSON.stringify({ date: d, time: '15:00' })), today);
         await pg.click('#wheel-hour');          // back to Later 10:30, as the checks below expect
@@ -2484,7 +2520,7 @@ async function googleSignIn(page, button = '#google-btn', existingEmail = null, 
         st = await until((v) => v.date === tomorrow && v.status === 'later');
         r = await row();
         check('next morning: Later starts with no set time (yesterday\'s 10:30 is not brought back)', st.date === tomorrow && st.status === 'later' && !('laterTime' in st) && faded(r), JSON.stringify([st, r]));
-        check('remembered time: no console errors, nothing kept on the device but this person\'s one entry', errs.filter((e) => !/PERMISSION_DENIED|permission_denied/i.test(e)).length === 0
+        check('remembered time: no console errors, nothing kept on the device but this person\'s one entry', errs.filter((e) => !/PERMISSION_DENIED|permission_denied|127\.0\.0\.1:9000|ERR_FAILED/i.test(e)).length === 0       // refused writes under the old rules and the held-back database are this section's own doing
             && await pg.evaluate((me) => ['', `skistatus.laterTime.${me}`].includes(Object.keys(localStorage).filter((k) => /later/i.test(k)).join()), uid), errs.join(' | '));
         await c.close();
         await ownerPut(`statuses/${uid}`, null);
