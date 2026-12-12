@@ -67,3 +67,6 @@
 2026-12-11 | BEN | hosting | Keep the GitHub Pages URL for now; move to Firebase Hosting (skistatus.web.app) not now | Not a priority today; cost of moving grows with each install | DECISIONS.md
 2026-12-11 | BEN | later-time | Remember the Skiing Later time for the day so an accidental status change does not erase it; switching back to Later restores it | Status is easy to change by accident | app.js
 2026-12-11 | BEN | later-time | Time wheel: hours 9 to 16 only, minutes in 15-minute steps (00/15/30/45) | Matches lift hours; fewer, faster choices | app.js
+2026-12-11 | BEN | daily-reset | Board clears at 5pm Jackson time instead of midnight; anything posted after 5pm counts for the next day | Lifts closed by 5pm; lets people post tomorrow's plan the night before | app.js, database.rules.json
+2026-12-11 | CLAUDE | later-time | Sync the remembered Later time across devices by allowing laterTime on non-later statuses, in the same rules publish as the 5pm reset | 11c memory was device-only because rules denied it; one rules publish instead of two | database.rules.json
+2026-12-11 | BEN | ios-onboarding | iPhone Safari install card shows a third way in: the stacked-squares button left of the address bar, which opens a menu with Share | Seen on friend's iPhone; Share was behind that button | app.js
